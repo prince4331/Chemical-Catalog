@@ -56,12 +56,20 @@ class BrandTab:
         section_label(form, "Ad template", r); r += 1
         self.templates = load_templates()
         self.tpl_names = {v.get("label", k): k for k, v in self.templates.items()}
-        current_tpl = brand.get("template", "corporate_blue")
+        current_tpl = brand.get("template", "product_hero")
         current_label = next((lbl for lbl, k in self.tpl_names.items() if k == current_tpl), list(self.tpl_names)[0])
         self.tpl_var = ctk.StringVar(value=current_label)
         option_row(form, r, "Template", self.tpl_var, list(self.tpl_names)); r += 1
         self.vars["ad_size"] = ctk.StringVar(value=brand.get("ad_size", "1080x1080"))
         option_row(form, r, "Ad size", self.vars["ad_size"], list(AD_SIZES)); r += 1
+        self.vars["scene_image"] = ctk.StringVar(value=brand.get("scene_image", ""))
+        file_row(form, r, "Studio background photo (optional)", self.vars["scene_image"],
+                 [("Images", "*.png *.jpg *.jpeg *.webp")]); r += 1
+        ctk.CTkLabel(form, text=("Product Photo: your real product photo fills the ad.  Product Studio: a cut-out or "
+                                 "a printed 25 kg bag mock-up on a warehouse scene.\nPut real photos in the product "
+                                 "photos folder (AI & Integrations tab) for the best result."),
+                     anchor="w", justify="left", text_color="gray60", wraplength=520).grid(
+            row=r, column=0, columnspan=3, sticky="w", padx=12, pady=(0, 6)); r += 1
 
         btns = ctk.CTkFrame(form, fg_color="transparent")
         btns.grid(row=r, column=0, columnspan=3, sticky="w", padx=8, pady=14)
@@ -76,7 +84,7 @@ class BrandTab:
 
     def collect(self) -> dict:
         data = {k: v.get().strip() for k, v in self.vars.items()}
-        data["template"] = self.tpl_names.get(self.tpl_var.get(), "corporate_blue")
+        data["template"] = self.tpl_names.get(self.tpl_var.get(), "product_hero")
         return data
 
     def save(self):

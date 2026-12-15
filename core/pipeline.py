@@ -13,9 +13,11 @@ from typing import Any, Callable
 from .config import Settings
 from .excel_exporter import ExcelExporter
 from .llm_client import LLMClient, LLMConfig
-from .media_studio import MediaStudio
+from .chem_data import ChemLookup, draw_structure_svg
+from .media_studio import MediaStudio, ProductPhoto
 from .models import JobOptions, JobResult, ProductInput
 from .publishers import FacebookPublisher, PublishLedger, WebsitePublisher
+from .spec_card import SpecCardMaker, apply_text_specs, description_html, product_page_html
 from .utils import CancelledError, TempWorkspace, cleanup_stale_temp, get_logger, slugify
 from .video_maker import VideoMaker
 
@@ -27,13 +29,15 @@ class Pipeline:
 
     def __init__(self, settings: Settings, *, llm: LLMClient | None = None, media: MediaStudio | None = None,
                  video: VideoMaker | None = None, website: WebsitePublisher | None = None,
-                 facebook: FacebookPublisher | None = None):
+                 facebook: FacebookPublisher | None = None, chem: ChemLookup | None = None):
         self.settings = settings
         eff = settings.effective()
         self.cfg = eff
         self.brand = eff["brand"]
         self.llm = llm or LLMClient(LLMConfig.from_settings(eff["ai"]))
-        self.media = media or MediaStudio(self.brand, eff["image_search"])
+        self.media = media or MediaStudio(self.brand, eff["image_search"], photo_cfg=eff.get("product_photo", {}))
+        self.chem = chem or ChemLookup(eff.get("chem_data", {}))
+        self.spec = SpecCardMaker(self.brand, eff.get("spec_card", {}), self.chem)
         self.video = video or VideoMaker(self.brand, eff["video"])
         self.website = website or WebsitePublisher(eff["website"])
         self.facebook = facebook or FacebookPublisher(eff["facebook"])
@@ -61,6 +65,18 @@ class Pipeline:
             step("AI data")
             job.product = self.llm.generate_product(job.input, self.brand, attempts=self.attempts,
                                                     backoff=self.backoff, stop_event=stop)
+            # 1b. Verified chemical data (PubChem) --------------------------------
+            if job.product.is_single_chemical and self.chem.enabled:
+                step("Chemical data")
+                try:
+                    self.chem.enrich(job.product)
+                except Exception as exc:  # offline or PubChem busy: keep the AI's data
+                    log.warning("PubChem lookup failed for %s: %s (using the AI's data)", job.name, exc)
+            # 1c. Chemical specs and bonds as text in the description and caption
+            try:
+                apply_text_specs(job.product, self.cfg.get("text_specs", {}))
+            except Exception as exc:  # never lose the AI text over this
+                log.warning("Could not add the spec text for %s: %s", job.name, exc)
             out_dir = self.out_root / time.strftime("%Y-%m-%d") / slugify(job.product.product_name)
             out_dir.mkdir(parents=True, exist_ok=True)
             job.output_dir = str(out_dir)
@@ -70,36 +86,70 @@ class Pipeline:
             (out_dir / "website_description.txt").write_text(job.product.website_full_description, encoding="utf-8")
 
             # 2. Image + ad ----------------------------------------------------
-            cutout = None
-            if opts.generate_ad_image or opts.generate_video:
-                step("Product image")
+            photo = ProductPhoto()
+            if opts.generate_ad_image or opts.generate_video or opts.generate_spec_card:
+                step("Product photo")
                 try:
-                    cutout, src = self.media.get_product_cutout(job.product, tmp.path,
-                                                                local_image=job.input.extra.get("image", ""),
-                                                                stop_event=stop)
-                    if src:
-                        kept = out_dir / ("source" + Path(src).suffix)
-                        kept.write_bytes(Path(src).read_bytes())
+                    photo = self.media.get_product_photo(job.product, tmp.path,
+                                                         local_image=job.input.extra.get("image", ""),
+                                                         input_name=job.input.name, stop_event=stop)
+                    if photo.source:
+                        kept = out_dir / ("source" + Path(photo.source).suffix.lower())
+                        kept.write_bytes(Path(photo.source).read_bytes())
                         job.source_image = str(kept)
-                    if cutout is not None:
-                        cutout.save(out_dir / "cutout.png")
+                    if photo.cutout is not None:
+                        photo.cutout.save(out_dir / "cutout.png")
                 except CancelledError:
                     raise
                 except Exception as exc:
                     job.errors.append(f"image: {exc}")
-                    log.warning("Image step failed for %s: %s (using placeholder art)", job.name, exc)
-                if opts.generate_ad_image:
-                    step("Ad image")
-                    job.ad_image = str(self.media.make_ad(job.product, cutout, out_dir / "ad.png"))
+                    log.warning("Photo step failed for %s: %s (using the printed-bag mock-up)", job.name, exc)
+            if opts.generate_ad_image:
+                step("Ad image")
+                job.ad_image = str(self.media.make_ad(job.product, photo.cutout, out_dir / "ad.png",
+                                                      photo=photo.photo))
+                notify(job)
+
+            # 2b. Spec card + structure + product page --------------------------
+            structure = None
+            if job.product.is_single_chemical and job.product.smiles:
+                try:  # the bond structure picture, used by the website description and the video
+                    structure = self.spec.structure(job.product)
+                    if structure is not None:
+                        structure.save(out_dir / "structure.png")
+                        job.structure_image = str(out_dir / "structure.png")
+                except Exception as exc:
+                    log.warning("Structure drawing failed for %s: %s", job.name, exc)
+            if opts.generate_spec_card and job.product.is_single_chemical:
+                step("Spec card")
+                try:
+                    job.spec_card = str(self.spec.make(job.product, out_dir / "spec_card.png",
+                                                       photo=photo.photo, structure=None))
                     notify(job)
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    job.errors.append(f"spec card: {exc}")
+                    log.warning("Spec card failed for %s: %s", job.name, exc)
+            try:
+                svg = draw_structure_svg(job.product.smiles, self.spec.bond_color, self.spec.label_color)
+                photo_rel = Path(job.source_image).name if job.source_image else (
+                    "ad.png" if job.ad_image else "")
+                page = product_page_html(job.product, self.brand, photo_rel=photo_rel, structure_svg=svg,
+                                         spec_card_rel="spec_card.png" if job.spec_card else "")
+                (out_dir / "product_page.html").write_text(page, encoding="utf-8")
+                job.product_page = str(out_dir / "product_page.html")
+                (out_dir / "website_description.html").write_text(description_html(job.product), encoding="utf-8")
+            except Exception as exc:
+                log.warning("Product page HTML failed for %s: %s", job.name, exc)
 
             # 3. Video ---------------------------------------------------------
             if opts.generate_video:
                 step("Video")
                 try:
                     job.video = str(self.video.make_video(job.product, Path(job.ad_image) if job.ad_image else None,
-                                                          cutout, out_dir / "promo.mp4", tmp.path / "video",
-                                                          stop_event=stop))
+                                                          photo.cutout, out_dir / "promo.mp4", tmp.path / "video",
+                                                          stop_event=stop, structure=structure))
                 except CancelledError:
                     raise
                 except Exception as exc:

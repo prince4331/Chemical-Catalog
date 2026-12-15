@@ -12,7 +12,8 @@ from core.models import JobOptions, JobResult, ProductData, ProductInput
 from core.pipeline import BatchRunner, Pipeline
 from core.publishers import FacebookPublisher, WebsitePublisher
 from core.video_maker import VideoMaker
-from tests.conftest import SAMPLE_JSON, FakeHTTP, FakeOpenAI, FakeResponse, fake_tts, has_ffmpeg
+from core.chem_data import ChemLookup
+from tests.conftest import SAMPLE_JSON, FakeHTTP, FakeOpenAI, FakeResponse, fake_pubchem, fake_tts, has_ffmpeg
 
 needs_ffmpeg = pytest.mark.skipif(not has_ffmpeg(), reason="ffmpeg not installed")
 
@@ -37,7 +38,8 @@ def make_pipeline(settings, product_photo, *, fb_http=None, web_http=None, llm_r
     web_cfg = dict(eff["website"], mode="rest")
     web_cfg["rest"] = dict(web_cfg["rest"], endpoint_url="https://shop.example/api/products", token="T")
     fb_cfg = dict(eff["facebook"], page_id="123", page_access_token="PAT")
-    return Pipeline(settings, llm=llm, media=media, video=video,
+    chem = ChemLookup({"enabled": True}, http_get=fake_pubchem())
+    return Pipeline(settings, llm=llm, media=media, video=video, chem=chem,
                     website=WebsitePublisher(web_cfg, http=web_http or FakeHTTP()),
                     facebook=FacebookPublisher(fb_cfg, http=fb_http or FakeHTTP([FakeResponse(200, {"id": "1"})])))
 
@@ -47,12 +49,12 @@ def test_full_pipeline_all_outputs(settings, product_photo):
     fb_http, web_http = FakeHTTP([FakeResponse(200, {"id": "9"})]), FakeHTTP([FakeResponse(201, {"id": 3})])
     pipe = make_pipeline(settings, product_photo, fb_http=fb_http, web_http=web_http)
     opts = JobOptions(generate_ad_image=True, generate_video=True, export_excel=True,
-                      upload_website=True, post_facebook=True)
+                      upload_website=True, post_facebook=True, generate_spec_card=True)
     job = pipe.run(JobResult(input=ProductInput("citric acid")), opts, threading.Event())
     assert job.status == "done", job.errors
     out = Path(job.output_dir)
     for name in ("product.json", "facebook_caption.txt", "website_description.txt", "ad.png", "promo.mp4",
-                 "cutout.png"):
+                 "cutout.png", "spec_card.png", "structure.png", "product_page.html", "website_description.html"):
         assert (out / name).exists(), name
     info = probe(out / "promo.mp4")
     v = [s for s in info["streams"] if s["codec_type"] == "video"][0]
@@ -60,6 +62,13 @@ def test_full_pipeline_all_outputs(settings, product_photo):
     assert any(s["codec_type"] == "audio" for s in info["streams"])
     assert 9.5 <= float(info["format"]["duration"]) <= 15.5
     assert (settings.output_dir() / "product_catalog.xlsx").exists()
+    assert job.product.pubchem_cid == "22230" and job.product.chemical_formula == "C6H8O7·H2O"
+    assert "<sub>" in (out / "product_page.html").read_text(encoding="utf-8")
+    desc = (out / "website_description.txt").read_text(encoding="utf-8")
+    assert "Chemical Specifications" in desc and "CAS No.: 5949-29-1" in desc and "Formula: C₆H₈O₇·H₂O" in desc
+    assert "Structure & Bonds" in desc and "3 carboxylic acid" in desc and "Water of crystallisation: 1 H₂O" in desc
+    cap = (out / "facebook_caption.txt").read_text(encoding="utf-8")
+    assert "🧪 Formula: C₆H₈O₇·H₂O" in cap and cap.startswith("সাইট্রিক এসিড পাইকারি")
     assert "videos" in fb_http.calls[0][1]  # video preferred for Facebook
     assert job.website_result.startswith("uploaded")
     assert not list((settings.output_dir() / "_tmp").glob("job_*"))  # temp cleaned up

@@ -4,6 +4,8 @@ openai>=1.40
 pillow>=10.1
 openpyxl>=3.1
 requests>=2.31
+# Bond structure drawing for the spec card
+rdkit>=2024.3
 # Image search (DuckDuckGo). Older installs may use the previous package name "duckduckgo-search".
 ddgs>=9.0
 # Background removal (downloads a ~176 MB model on first use)

@@ -15,7 +15,10 @@ PRODUCT_FIELDS = [
     "common_origins", "standard_packaging", "key_applications",
     "website_full_description", "facebook_short_caption",
 ]
-LIST_FIELDS = {"grades_available", "common_origins", "standard_packaging", "key_applications"}
+LIST_FIELDS = {"grades_available", "common_origins", "standard_packaging", "key_applications", "synonyms"}
+OPTIONAL_STR_FIELDS = ["appearance", "iupac_name", "molecular_weight", "smiles", "pubchem_cid",
+                       "chebi_id", "hmdb_id", "e_number", "data_source", "chemical_specs_text",
+                       "description_body", "caption_body"]
 
 
 def normalize_category(value: str | None) -> str:
@@ -46,6 +49,21 @@ class ProductData:
     key_applications: list[str] = field(default_factory=list)
     website_full_description: str = ""
     facebook_short_caption: str = ""
+    # Optional extras. The AI may fill appearance/synonyms; the rest come from PubChem.
+    appearance: str = ""
+    synonyms: list[str] = field(default_factory=list)
+    iupac_name: str = ""
+    molecular_weight: str = ""
+    smiles: str = ""
+    pubchem_cid: str = ""
+    chebi_id: str = ""
+    hmdb_id: str = ""
+    e_number: str = ""
+    data_source: str = ""
+    # Text spec block (formula, CAS, IUPAC, bonds...) and the AI's own text before that block was added.
+    chemical_specs_text: str = ""
+    description_body: str = ""
+    caption_body: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], fallback_name: str = "") -> "ProductData":
@@ -76,6 +94,9 @@ class ProductData:
             website_full_description=clean_str("website_full_description", ""),
             facebook_short_caption=clean_str("facebook_short_caption", ""),
         )
+        for key in OPTIONAL_STR_FIELDS:
+            setattr(obj, key, clean_str(key, ""))
+        obj.synonyms = as_list(data.get("synonyms"))[:8]
         if not obj.website_full_description:
             raise ValueError("AI response has an empty website_full_description")
         if not obj.facebook_short_caption:
@@ -84,6 +105,10 @@ class ProductData:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @property
+    def is_single_chemical(self) -> bool:
+        return bool(self.smiles) or self.chemical_formula not in ("", "N/A") or self.cas_number not in ("", "N/A")
 
     def template_values(self) -> dict[str, Any]:
         """Flat values for {placeholder} substitution (lists joined by commas)."""
@@ -106,6 +131,7 @@ class ProductInput:
 @dataclass
 class JobOptions:
     generate_ad_image: bool = True
+    generate_spec_card: bool = False
     generate_video: bool = False
     export_excel: bool = True
     upload_website: bool = False
@@ -121,6 +147,9 @@ class JobResult:
     product: ProductData | None = None
     source_image: str = ""
     ad_image: str = ""
+    spec_card: str = ""
+    structure_image: str = ""
+    product_page: str = ""
     video: str = ""
     output_dir: str = ""
     website_result: str = ""

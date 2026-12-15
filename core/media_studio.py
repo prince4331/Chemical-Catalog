@@ -5,6 +5,7 @@ import io
 import json
 import os
 import platform
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -392,8 +393,376 @@ def draw_placeholder_package(product: ProductData, size: tuple[int, int], color:
     return img
 
 
+# ====================================================== formula drawing
+def formula_width(d: ImageDraw.ImageDraw, formula: str, font) -> int:
+    probe = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
+    return draw_formula(probe, (0, -10000), formula, font, (0, 0, 0, 0))
+
+
+def draw_formula(d: ImageDraw.ImageDraw, xy: tuple[int, int], formula: str, font, fill,
+                 sub_font=None) -> int:
+    """Draws a formula with real subscripts (C6H8O7 -> C₆H₈O₇ look). Returns the width drawn."""
+    from .chem_data import formula_tokens
+    size = getattr(font, "size", 20)
+    if sub_font is None:
+        sub_font = font.font_variant(size=max(8, int(size * 0.64))) if hasattr(font, "font_variant") else font
+    x, y = xy
+    for tok, sub in formula_tokens(formula):
+        if sub:
+            d.text((x, y + int(size * 0.42)), tok, font=sub_font, fill=fill)
+            x += text_size(d, tok, sub_font)[0] + 1
+        else:
+            bb = d.textbbox((0, 0), tok, font=font)
+            d.text((x, y), tok, font=font, fill=fill)
+            x += bb[2] + (1 if tok.isalpha() else 0)
+    return x - xy[0]
+
+
+# ============================================================ scenes
+def cover_crop(img: Image.Image, size: tuple[int, int], focus: tuple[float, float] = (0.5, 0.5)) -> Image.Image:
+    """Scale ``img`` to fill ``size`` and crop the overflow around ``focus`` (fractions)."""
+    W, H = size
+    scale = max(W / img.width, H / img.height)
+    nw, nh = max(W, int(img.width * scale + 0.5)), max(H, int(img.height * scale + 0.5))
+    big = img.resize((nw, nh), Image.Resampling.LANCZOS)
+    left = int(min(max(0, nw * focus[0] - W / 2), nw - W))
+    top = int(min(max(0, nh * focus[1] - H / 2), nh - H))
+    return big.crop((left, top, left + W, top + H))
+
+
+def vertical_fade(size: tuple[int, int], color: tuple, top_alpha: int, bottom_alpha: int,
+                  start: float = 0.0, end: float = 1.0) -> Image.Image:
+    """An overlay whose alpha goes from top_alpha to bottom_alpha between start and end (fractions of H)."""
+    W, H = size
+    col = Image.new("L", (1, H), 0)
+    px = col.load()
+    for y in range(H):
+        f = y / max(1, H - 1)
+        if f <= start:
+            a = top_alpha
+        elif f >= end:
+            a = bottom_alpha
+        else:
+            t = (f - start) / (end - start)
+            t = t * t * (3 - 2 * t)
+            a = top_alpha + (bottom_alpha - top_alpha) * t
+        px[0, y] = int(a)
+    layer = Image.new("RGBA", size, tuple(color[:3]) + (255,))
+    layer.putalpha(col.resize(size))
+    return layer
+
+
+def studio_scene(size: tuple[int, int], tint: tuple, floor_y: float = 0.72,
+                 scene_image: Image.Image | None = None) -> Image.Image:
+    """A soft photo-studio / clean-warehouse backdrop with a floor, or a blurred scene photo."""
+    W, H = size
+    if scene_image is not None:
+        bg = cover_crop(scene_image.convert("RGB"), size).filter(ImageFilter.GaussianBlur(max(2, W // 260)))
+        bg = Image.blend(bg, Image.new("RGB", size, (245, 247, 250)), 0.18)
+        return bg.convert("RGBA")
+    wall_top = shade(tint, 1.86)
+    wall_bot = shade(tint, 1.93)
+    floor_top, floor_bot = (226, 229, 234), (242, 244, 247)
+    fy = int(H * floor_y)
+    bg = Image.new("RGB", size, wall_bot)
+    wall = Image.composite(Image.new("RGB", (W, fy), wall_bot), Image.new("RGB", (W, fy), wall_top),
+                           Image.linear_gradient("L").resize((W, fy)))
+    floor = Image.composite(Image.new("RGB", (W, H - fy), floor_bot), Image.new("RGB", (W, H - fy), floor_top),
+                            Image.linear_gradient("L").resize((W, H - fy)))
+    bg.paste(wall, (0, 0))
+    bg.paste(floor, (0, fy))
+    # soft horizon and a window-light glow
+    glow = Image.new("RGBA", size, (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.rectangle((0, fy - 2, W, fy + 3), fill=(190, 196, 205, 120))
+    gd.ellipse((int(W * 0.15), int(-H * 0.25), int(W * 0.85), int(H * 0.55)), fill=(255, 255, 255, 120))
+    bg = Image.alpha_composite(bg.convert("RGBA"), glow.filter(ImageFilter.GaussianBlur(max(4, W // 40))))
+    # faint shelving silhouettes so it reads as a warehouse/lab, not a void
+    sil = Image.new("RGBA", size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sil)
+    shelf_col = shade(tint, 1.55) + (70,)
+    for x0 in (0.02, 0.78):
+        x1 = x0 + 0.2
+        sd.rectangle((int(W * x0), int(H * 0.18), int(W * x1), fy), outline=shelf_col, width=max(2, W // 300))
+        for k in range(1, 4):
+            yy = int(H * 0.18) + k * (fy - int(H * 0.18)) // 4
+            sd.line((int(W * x0), yy, int(W * x1), yy), fill=shelf_col, width=max(2, W // 300))
+    bg = Image.alpha_composite(bg, sil.filter(ImageFilter.GaussianBlur(max(3, W // 160))))
+    return bg
+
+
+def ground_shadow(canvas: Image.Image, box: tuple[int, int, int, int], strength: int = 120) -> None:
+    """Soft contact shadow under an object standing on the floor (box = object's l, t, r, b)."""
+    l, t, r, b = box
+    w = r - l
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.ellipse((l - w * 0.06, b - w * 0.07, r + w * 0.06, b + w * 0.06), fill=(30, 34, 40, strength))
+    canvas.alpha_composite(layer.filter(ImageFilter.GaussianBlur(max(6, w // 14))))
+    tight = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(tight).ellipse((l + w * 0.04, b - w * 0.025, r - w * 0.04, b + w * 0.02), fill=(20, 22, 26, 150))
+    canvas.alpha_composite(tight.filter(ImageFilter.GaussianBlur(max(3, w // 40))))
+
+
+def _shading_map(w: int, h: int, profile: list[tuple[float, float]]) -> Image.Image:
+    """Horizontal brightness profile (x fraction -> factor 0..1.2) as an L image (128 = 1.0)."""
+    row = Image.new("L", (w, 1))
+    px = row.load()
+    for x in range(w):
+        f = x / max(1, w - 1)
+        for (x0, v0), (x1, v1) in zip(profile, profile[1:]):
+            if x0 <= f <= x1:
+                t = (f - x0) / max(1e-6, x1 - x0)
+                v = v0 + (v1 - v0) * (t * t * (3 - 2 * t))
+                break
+        else:
+            v = profile[-1][1]
+        px[x, 0] = max(0, min(255, int(v * 212)))
+    return row.resize((w, h))
+
+
+def _apply_shading(img: Image.Image, shade_map: Image.Image) -> Image.Image:
+    """Multiply RGB by the shading map (212 = unchanged) keeping alpha."""
+    r, g, b, a = img.split()
+    return Image.merge("RGBA", (_mul(r, shade_map), _mul(g, shade_map), _mul(b, shade_map), a))
+
+
+def _mul(ch: Image.Image, m: Image.Image) -> Image.Image:
+    """ch * m / 212 (so 212 leaves the channel unchanged and higher values brighten it)."""
+    from PIL import ImageChops
+    base = ImageChops.multiply(ch, m.point(lambda v: min(255, int(v * 255 / 212))))
+    extra = m.point(lambda v: max(0, int((v - 212) * 6)))  # gentle highlight above 1.0
+    return ImageChops.add(base, ImageChops.multiply(ch, extra))
+
+
+def draw_package_mockup(product: ProductData, brand: dict, fonts: "FontManager", height: int = 1100,
+                        primary: tuple = (11, 61, 145), secondary: tuple = (30, 136, 229),
+                        logo: Image.Image | None = None) -> Image.Image:
+    """A realistic-looking printed sack (or drum) with the brand's own label, used when no photo exists."""
+    pack = " ".join(product.standard_packaging).lower()
+    is_drum = ("drum" in pack or "liquid" in (product.appearance or "").lower()) and "bag" not in pack
+    if is_drum:
+        return _drum_mockup(product, brand, fonts, height, primary, secondary, logo)
+    H = height
+    W = int(H * 0.66)
+    gus = int(W * 0.14)              # side gusset width
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    top = int(H * 0.05)
+    base = (244, 244, 240, 255)
+    import math
+    bulge = W * 0.022
+    pts: list[tuple[float, float]] = []
+    steps = 24
+    # top edge (sags a little in the middle), right side (bulges), bottom (rounded), left side
+    shoulder = H * 0.075   # the filled sack pulls in towards the sewn top
+    for i in range(steps + 1):
+        t = i / steps
+        pts.append((W * 0.09 + t * W * 0.82, top + math.sin(math.pi * t) * H * 0.01))
+    for i in range(1, steps + 1):
+        t = i / steps
+        y = top + t * (H * 0.955 - top)
+        pull = max(0.0, 1 - (y - top) / shoulder) ** 2 * W * 0.06
+        pts.append((W * 0.965 - bulge + bulge * 2 * math.sin(math.pi * min(1, t * 1.1)) - t * W * 0.01 - pull, y))
+    for i in range(1, steps):
+        t = i / steps
+        pts.append((W * 0.955 - t * W * 0.91, H * 0.955 + math.sin(math.pi * t) * H * 0.03))
+    for i in range(steps, -1, -1):
+        t = i / steps
+        y = top + t * (H * 0.955 - top)
+        pull = max(0.0, 1 - (y - top) / shoulder) ** 2 * W * 0.06
+        pts.append((W * 0.035 + bulge - bulge * 2 * math.sin(math.pi * min(1, t * 1.1)) + t * W * 0.01 + pull, y))
+    d.polygon(pts, fill=base)
+    # folded gusset corners at the top
+    d.polygon([(W * 0.09, top), (W * 0.03 + bulge, top + shoulder * 1.1), (gus, top + shoulder * 0.9)],
+              fill=(214, 214, 207, 255))
+    d.polygon([(W * 0.91, top), (W * 0.97 - bulge, top + shoulder * 1.1), (W * 0.86, top + shoulder * 0.7)],
+              fill=(226, 226, 220, 255))
+    # crimped, stitched top seam
+    seam_h = int(H * 0.045)
+    d.rounded_rectangle((int(W * 0.07), top - int(seam_h * 0.55), int(W * 0.93), top + int(seam_h * 0.45)),
+                        radius=6, fill=(234, 234, 228, 255))
+    for x in range(int(W * 0.09), int(W * 0.9), 14):
+        d.line((x, top, x + 7, top), fill=(190, 190, 182, 255), width=2)
+    # woven texture
+    tex = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    td = ImageDraw.Draw(tex)
+    for y in range(top, H, 4):
+        td.line((0, y, W, y), fill=(0, 0, 0, 6))
+    for x in range(0, W, 4):
+        td.line((x, top, x, H), fill=(0, 0, 0, 3))
+    img = Image.alpha_composite(img, Image.composite(tex, Image.new("RGBA", (W, H)), img.getchannel("A")))
+    # light: gusset in shadow, front face lit softly from the left-front
+    gx = gus / W
+    img = _apply_shading(img, _shading_map(W, H, [(0, 0.6), (gx - 0.01, 0.76), (gx + 0.012, 0.93),
+                                                   (0.42, 1.0), (0.66, 0.99), (0.9, 0.9), (1, 0.74)]))
+    # soft fabric folds: big blurred light/dark patches
+    folds = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    fd = ImageDraw.Draw(folds)
+    fd.ellipse((int(W * 0.2), int(H * 0.86), int(W * 0.7), int(H * 1.04)), fill=(0, 0, 0, 34))
+    fd.ellipse((int(W * 0.55), int(H * 0.02), int(W * 1.05), int(H * 0.2)), fill=(0, 0, 0, 26))
+    fd.ellipse((int(W * 0.25), int(H * 0.06), int(W * 0.6), int(H * 0.16)), fill=(255, 255, 255, 60))
+    fd.polygon([(int(W * 0.18), H), (int(W * 0.34), int(H * 0.88)), (int(W * 0.4), int(H * 0.9)),
+                (int(W * 0.26), H)], fill=(0, 0, 0, 30))
+    folds = folds.filter(ImageFilter.GaussianBlur(max(6, W // 30)))
+    img = Image.alpha_composite(img, Image.composite(folds, Image.new("RGBA", (W, H)), img.getchannel("A")))
+    d = ImageDraw.Draw(img)
+    d.line((gus, top + int(H * 0.025), gus + 3, int(H * 0.95)), fill=(205, 205, 198, 255), width=3)
+    # vertical text on the gusset
+    side_txt = f"{product.product_name.upper()}  •  {_net_weight(product)}"
+    sf = fonts.get(max(12, int(gus * 0.42)))
+    tw, th = text_size(d, side_txt, sf)
+    strip = Image.new("RGBA", (tw + 10, th + 12), (0, 0, 0, 0))
+    ImageDraw.Draw(strip).text((5, 0), side_txt, font=sf, fill=shade(primary, 0.8) + (235,))
+    strip = strip.rotate(-90, expand=True)
+    if strip.height > H * 0.8:
+        strip.thumbnail((gus, int(H * 0.8)))
+    img.alpha_composite(strip, (max(0, (gus - strip.width) // 2), int(H * 0.12)))
+    # printed front label
+    label = _print_label(product, brand, fonts, (W - gus - int(W * 0.08), int(H * 0.82)), primary, secondary, logo)
+    img.alpha_composite(label, (gus + int(W * 0.05), int(H * 0.11)))
+    return img
+
+
+def _net_weight(product: ProductData) -> str:
+    for p in product.standard_packaging:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*(kg|g|l|ltr|litre|liter)\b", p, re.I)
+        if m:
+            return f"{m.group(1)} {m.group(2).lower().replace('ltr', 'L').replace('litre', 'L').replace('liter', 'L')}"
+    return "25 kg"
+
+
+def _print_label(product: ProductData, brand: dict, fonts: "FontManager", size: tuple[int, int],
+                 primary: tuple, secondary: tuple, logo: Image.Image | None) -> Image.Image:
+    w, h = size
+    lab = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(lab)
+    dark = shade(primary, 0.55)
+    ink = (52, 60, 72)
+    y = 0
+    lh = int(h * 0.075)
+    if logo is not None:
+        lg = logo.copy()
+        lg.thumbnail((lh * 3, lh), Image.Resampling.LANCZOS)
+        lab.alpha_composite(lg, (0, y))
+        lx = lg.width + int(w * 0.04)
+    else:
+        lx = 0
+    company = brand.get("company_name") or ""
+    cfont, clines, clh = fit_text(d, company.upper(), fonts, w - lx, lh, max_size=int(lh * 0.62), min_size=10,
+                                  max_lines=2)
+    cy = y + (lh - clh * len(clines)) // 2
+    for ln in clines:
+        d.text((lx, cy), ln, font=cfont, fill=dark)
+        cy += clh
+    y += lh + int(h * 0.07)
+    # product name (big), grade/variant line
+    name = re.sub(r"\s*\(.*?\)\s*", " ", product.product_name).strip()
+    variant = " ".join(re.findall(r"\((.*?)\)", product.product_name))
+    nfont, nlines, nlh = fit_text(d, name.upper(), fonts, w, int(h * 0.26), max_size=int(h * 0.12),
+                                  min_size=14, max_lines=2)
+    for ln in nlines:
+        d.text((0, y), ln, font=nfont, fill=dark)
+        y += nlh
+    if variant:
+        vfont, vl, vlh = fit_text(d, variant.upper(), fonts, w, int(h * 0.08), max_size=int(h * 0.07), min_size=12,
+                                  max_lines=1)
+        d.text((0, y), vl[0], font=vfont, fill=secondary)
+        y += vlh
+    y += int(h * 0.02)
+    grades = " • ".join(g.upper() for g in product.grades_available[:3]) or product.category.upper()
+    gfont, gl, glh = fit_text(d, grades, fonts, w, int(h * 0.05), max_size=int(h * 0.042), min_size=10, max_lines=1)
+    d.text((0, y), gl[0] if gl else grades, font=gfont, fill=ink)
+    y += glh + int(h * 0.012)
+    d.line((0, y, int(w * 0.92), y), fill=secondary, width=max(2, h // 300))
+    y += int(h * 0.04)
+    # specs
+    sfont = fonts.get(int(h * 0.04), bold=False)
+    rows: list[tuple[str, str, bool]] = []
+    if product.cas_number not in ("", "N/A"):
+        rows.append(("CAS No.", product.cas_number, False))
+    if product.chemical_formula not in ("", "N/A"):
+        rows.append(("Formula", product.chemical_formula, True))
+    if product.molecular_weight:
+        rows.append(("Mol. Wt.", product.molecular_weight, False))
+    rows.append(("Net Wt.", _net_weight(product), False))
+    for k, v, is_formula in rows:
+        d.text((0, y), f"{k}: ", font=sfont, fill=ink)
+        kx = text_size(d, f"{k}: ", sfont)[0] + int(h * 0.006)
+        if is_formula:
+            draw_formula(d, (kx, y), v, sfont, ink)
+        else:
+            d.text((kx, y), v, font=sfont, fill=ink)
+        y += int(h * 0.058)
+    y = int(h * 0.92)
+    foot = f"Wholesale supply • {brand.get('address') or 'Mitford, Dhaka'}"
+    ffont, fl, _ = fit_text(d, foot, fonts, w, int(h * 0.05), max_size=int(h * 0.03), min_size=9, max_lines=1,
+                            bold=False)
+    if fl:
+        d.text((0, y), fl[0], font=ffont, fill=(110, 118, 128))
+    return lab
+
+
+def _drum_mockup(product, brand, fonts, height, primary, secondary, logo) -> Image.Image:
+    H = height
+    W = int(H * 0.68)
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    body_col = shade(secondary, 0.9) + (255,)
+    rim = int(H * 0.05)
+    d.rounded_rectangle((0, rim // 2, W, H - 4), radius=int(W * 0.06), fill=body_col)
+    for frac in (0.3, 0.68):
+        yy = int(H * frac)
+        d.rounded_rectangle((-2, yy - 9, W + 2, yy + 9), radius=8, fill=shade(secondary, 0.72) + (255,))
+    d.ellipse((0, 0, W, rim), fill=shade(secondary, 1.15) + (255,))
+    d.ellipse((int(W * 0.62), int(rim * 0.25), int(W * 0.76), int(rim * 0.75)), fill=shade(secondary, 0.6) + (255,))
+    img = _apply_shading(img, _shading_map(W, H, [(0, 0.55), (0.3, 1.0), (0.42, 1.12), (0.75, 0.9), (1, 0.6)]))
+    lw, lh = int(W * 0.7), int(H * 0.34)
+    plate = Image.new("RGBA", (lw + 40, lh + 40), (0, 0, 0, 0))
+    ImageDraw.Draw(plate).rounded_rectangle((0, 0, lw + 39, lh + 39), radius=14, fill=(250, 250, 247, 255))
+    label = _print_label(product, brand, fonts, (lw, int(lh * 1.0)), primary, secondary, logo)
+    label = label.resize((lw, lh), Image.Resampling.LANCZOS) if label.size != (lw, lh) else label
+    plate.alpha_composite(label, (20, 20))
+    img.alpha_composite(plate, ((W - plate.width) // 2, int(H * 0.33)))
+    return img
+
+
+def draw_sample_dish(width: int, powder: tuple = (250, 250, 250)) -> Image.Image:
+    """A small glass dish with a heap of white product, placed in front of the package."""
+    w = width
+    h = int(w * 0.42)
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((0, int(h * 0.25), w, h - 2), fill=(215, 225, 232, 150), outline=(180, 196, 206, 230), width=3)
+    d.ellipse((int(w * 0.05), int(h * 0.3), int(w * 0.95), int(h * 0.9)), fill=(232, 238, 242, 120))
+    heap = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(heap)
+    # a low mound: half-ellipse dome sitting on a flat ellipse base
+    hd.ellipse((int(w * 0.14), int(h * 0.42), int(w * 0.86), int(h * 0.8)), fill=powder + (255,))
+    hd.chord((int(w * 0.14), int(h * 0.0), int(w * 0.86), int(h * 1.2)), 180, 360, fill=powder + (255,))
+    shade_v = Image.linear_gradient("L").resize((w, h)).point(lambda v: 225 - v // 6)
+    heap = _apply_shading(heap, _shading_map(w, h, [(0, 0.88), (0.38, 1.0), (1, 0.86)]))
+    heap = _apply_shading(heap, shade_v)
+    grain = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grain)
+    import random
+    rnd = random.Random(7)
+    for _ in range(w * 3):
+        x, y = rnd.randint(int(w * 0.14), int(w * 0.86)), rnd.randint(int(h * 0.06), int(h * 0.78))
+        gd.point((x, y), fill=(200, 205, 212, 120))
+    heap = Image.alpha_composite(heap, Image.composite(grain, Image.new("RGBA", (w, h)), heap.getchannel("A")))
+    img.alpha_composite(heap)
+    d = ImageDraw.Draw(img)
+    d.arc((0, int(h * 0.25), w, h - 2), 20, 160, fill=(255, 255, 255, 200), width=3)
+    return img
+
+
 # ============================================================ templates
 BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
+    "product_hero": {"label": "Product Photo (full frame)", "layout": "hero", "background": "gradient",
+                     "stage": "card", "title_color": "text", "header_text": "text", "footer": "dark"},
+    "product_studio": {"label": "Product Studio (product on stage)", "layout": "studio", "background": "light",
+                       "stage": "shadow", "title_color": "primary", "header_text": "text", "footer": "dark"},
     "corporate_blue": {"label": "Corporate (brand gradient)", "background": "gradient", "stage": "card",
                        "title_color": "text", "header_text": "text", "footer": "dark"},
     "clean_white": {"label": "Clean White", "background": "light", "stage": "shadow",
@@ -544,12 +913,270 @@ class AdComposer:
             bits.append(", ".join(p.key_applications[:3]))
         return "  •  ".join(bits)
 
+    # ------------------------------------------------ product-first layouts
+    def _info_bits(self, p: ProductData) -> list[tuple[str, str, bool]]:
+        """(label, value, is_formula) chips shown under the product name."""
+        bits: list[tuple[str, str, bool]] = []
+        if p.chemical_formula not in ("", "N/A"):
+            bits.append(("", p.chemical_formula, True))
+        if p.cas_number not in ("", "N/A"):
+            bits.append(("CAS ", p.cas_number, False))
+        for g in p.grades_available[:2]:
+            bits.append(("", g, False))
+        return bits
+
+    def _chips_row(self, canvas: Image.Image, x: int, y: int, max_w: int, bits, font, fill, fg,
+                   pad_x: int, pad_y: int) -> int:
+        """Draws chips left to right (wrapping once). Returns the y below the last row."""
+        d = ImageDraw.Draw(canvas)
+        h = int(font.size * 1.15) + pad_y * 2
+        cx, cy = x, y
+        rows = 1
+        for label, value, is_formula in bits:
+            tw = (text_size(d, label, font)[0] if label else 0) + (
+                formula_width(d, value, font) if is_formula else text_size(d, value, font)[0])
+            w = tw + pad_x * 2
+            if cx + w > x + max_w and cx > x:
+                if rows == 2:
+                    break
+                rows += 1
+                cx, cy = x, cy + h + pad_y
+            d.rounded_rectangle((cx, cy, cx + w, cy + h), radius=h // 2, fill=fill)
+            tx = cx + pad_x
+            ty = cy + (h - font.size) // 2 - int(font.size * 0.08)
+            if label:
+                d.text((tx, ty), label, font=font, fill=fg)
+                tx += text_size(d, label, font)[0]
+            if is_formula:
+                draw_formula(d, (tx, ty), value, font, fg)
+            else:
+                d.text((tx, ty), value, font=font, fill=fg)
+            cx += w + pad_x // 2
+        return cy + h
+
+    def _brand_mark(self, canvas: Image.Image, x: int, y: int, h: int, color) -> int:
+        """Logo + company name + tagline at (x, y). Returns the width used."""
+        d = ImageDraw.Draw(canvas)
+        logo = self._logo(h)
+        canvas.alpha_composite(logo, (x, y + (h - logo.height) // 2))
+        tx = x + logo.width + int(h * 0.28)
+        company = self.brand.get("company_name") or ""
+        tagline = self.brand.get("tagline") or ""
+        nf = self.fonts.get(int(h * 0.42))
+        tf = self.fonts.get(int(h * 0.26), bold=False)
+        if tagline:
+            d.text((tx, y + int(h * 0.02)), company, font=nf, fill=color)
+            d.text((tx, y + int(h * 0.56)), tagline, font=tf, fill=color)
+        else:
+            d.text((tx, y + int(h * 0.25)), company, font=nf, fill=color)
+        return tx - x + max(text_size(d, company, nf)[0], text_size(d, tagline, tf)[0] if tagline else 0)
+
+    def _footer(self, canvas: Image.Image, footer_h: int, u: float) -> None:
+        d = ImageDraw.Draw(canvas)
+        W, H = canvas.size
+        m = int(W * 0.05)
+        fill = shade(self.primary, 0.55)
+        d.rectangle((0, H - footer_h, W, H), fill=fill + (255,))
+        d.rectangle((0, H - footer_h, W, H - footer_h + max(3, int(5 * u))), fill=self.accent + (255,))
+        contact = self._contact_line()
+        ffont, flines, _ = fit_text(d, contact, self.fonts, W - 2 * m, footer_h - 10,
+                                    max_size=int(32 * u), min_size=12, max_lines=1)
+        if flines:
+            tw, th = text_size(d, flines[0], ffont)
+            bb = d.textbbox((0, 0), flines[0], font=ffont)
+            d.text(((W - tw) // 2 - bb[0], H - footer_h + (footer_h - th) // 2 - bb[1] + 2), flines[0],
+                   font=ffont, fill=readable_on(fill))
+
+    def _scene_image(self) -> Image.Image | None:
+        path = resolve_path(self.brand.get("scene_image", ""))
+        if path and path.is_file():
+            try:
+                return ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+            except Exception as exc:
+                log.warning("Could not load scene image %s: %s", path, exc)
+        return None
+
+    def compose_hero(self, product: ProductData, photo: Image.Image, size: tuple[int, int]) -> Image.Image:
+        """The real product photo fills the whole ad; text sits on soft fades at the top and bottom."""
+        W, H = size
+        u = min(W, H) / 1080
+        m = int(W * 0.05)
+        landscape = W / H > 1.3
+        footer_h = int(H * (0.1 if landscape else 0.075))
+        if landscape:
+            # photo on the left 58%, info panel on the right
+            pw = int(W * 0.58)
+            canvas = Image.new("RGBA", (W, H), shade(self.primary, 0.35) + (255,))
+            canvas.paste(cover_crop(photo.convert("RGB"), (pw, H - footer_h), (0.5, 0.55)), (0, 0))
+            canvas.alpha_composite(Image.composite(
+                Image.new("RGBA", (W, H), shade(self.primary, 0.35) + (255,)), Image.new("RGBA", (W, H)),
+                Image.linear_gradient("L").rotate(90).resize((W, H)).point(
+                    lambda v: 0 if v > 110 else int((110 - v) * 2.3))))
+            x0, max_w = pw + int(W * 0.03), W - pw - int(W * 0.03) - m
+            y = int(H * 0.07)
+            self._brand_mark(canvas, x0, y, int(H * 0.1), self.text)
+            y += int(H * 0.18)
+        else:
+            # photo fills everything above an info panel, so the text never covers the product
+            panel_h = int(H * (0.25 if H <= W else 0.21 if H < W * 1.5 else 0.18))
+            photo_h = H - footer_h - panel_h + int(H * 0.04)
+            panel_col = shade(self.primary, 0.3)
+            canvas = Image.new("RGBA", (W, H), panel_col + (255,))
+            canvas.paste(cover_crop(photo.convert("RGB"), (W, photo_h), (0.5, 0.5)), (0, 0))
+            canvas.alpha_composite(vertical_fade((W, H), (6, 12, 24), 170, 0, 0.0, 0.17))
+            fade_start = (photo_h - int(H * 0.09)) / H
+            canvas.alpha_composite(vertical_fade((W, H), panel_col, 0, 255, fade_start, photo_h / H))
+            self._brand_mark(canvas, m, int(H * 0.03), int(H * (0.075 if H > W else 0.085)), (255, 255, 255))
+            x0, max_w = m, W - 2 * m
+            y = H - footer_h - panel_h + int(H * 0.035)
+        d = ImageDraw.Draw(canvas)
+        cat = product.category.upper()
+        cat_font = self.fonts.get(int(24 * u))
+        if not landscape:
+            cw, _ = text_size(d, cat, cat_font)
+            self._chip(d, (W - m - cw - int(36 * u), int(H * 0.045)), cat, cat_font, self.accent + (255,),
+                       readable_on(self.accent), int(18 * u), int(9 * u))
+        title_max = int(64 * u) if not landscape else int(70 * u)
+        font, lines, lh = fit_text(d, product.product_name, self.fonts, max_w,
+                                   int(H * (0.2 if landscape else 0.09)), max_size=title_max,
+                                   min_size=int(30 * u), max_lines=2 if landscape else 1)
+        for ln in lines:
+            d.text((x0 + 2, y + 3), ln, font=font, fill=(0, 0, 0, 120))
+            d.text((x0, y), ln, font=font, fill=(255, 255, 255))
+            y += lh
+        y += int(10 * u)
+        chip_font = self.fonts.get(int(26 * u))
+        y = self._chips_row(canvas, x0, y, max_w, self._info_bits(product), chip_font, (255, 255, 255, 232),
+                            shade(self.primary, 0.6), int(18 * u), int(8 * u))
+        d = ImageDraw.Draw(canvas)
+        badge = self.brand.get("badge_text") or "Wholesale & Bulk Available"
+        bfont = self.fonts.get(int(26 * u))
+        while text_size(d, badge, bfont)[0] > max_w - int(52 * u) and bfont.size > 12:
+            bfont = self.fonts.get(bfont.size - 2)
+        by = y + int(14 * u)
+        if by + int(50 * u) < H - footer_h:
+            self._chip(d, (x0, by), badge, bfont, self.accent + (255,), readable_on(self.accent),
+                       int(22 * u), int(10 * u))
+        if landscape and product.key_applications:
+            afont = self.fonts.get(int(24 * u), bold=False)
+            yy = by + int(70 * u)
+            for app in product.key_applications[:4]:
+                if yy + int(32 * u) > H - footer_h - int(10 * u):
+                    break
+                line = wrap_text(d, f"• {app}", afont, max_w)[0]
+                d.text((x0, yy), line, font=afont, fill=(225, 232, 245))
+                yy += int(32 * u)
+        self._footer(canvas, footer_h, u)
+        return canvas
+
+    def compose_studio(self, product: ProductData, cutout: Image.Image | None,
+                       size: tuple[int, int]) -> Image.Image:
+        """Product stands large in a clean studio/warehouse scene. Without a photo, a printed sack
+        mock-up with the brand's own label stands in."""
+        W, H = size
+        u = min(W, H) / 1080
+        m = int(W * 0.05)
+        landscape = W / H > 1.3
+        footer_h = int(H * (0.1 if landscape else 0.075))
+        header_h = int(H * (0.13 if landscape else 0.1))
+        floor_y = 0.78 if H > W else 0.74
+        canvas = studio_scene((W, H), self.secondary, floor_y, self._scene_image())
+        is_mockup = cutout is None
+        if is_mockup:
+            cutout = draw_package_mockup(product, self.brand, self.fonts, 1100, self.primary, self.secondary,
+                                         self._logo(90) if self.brand.get("logo_path") else None)
+        # product: as big as the space allows, standing on the floor line
+        if landscape:
+            area = (m, header_h, int(W * 0.55), H - footer_h - int(H * 0.04))
+        elif H > W:
+            area = (m, header_h + int(H * 0.02), W - m, int(H * 0.8))
+        else:
+            area = (int(W * 0.04), header_h + int(H * 0.01), int(W * 0.64), H - footer_h - int(96 * u))
+        aw, ah = area[2] - area[0], area[3] - area[1]
+        prod = cutout.copy()
+        scale = min(aw * 0.96 / prod.width, ah / prod.height)
+        prod = prod.resize((max(1, int(prod.width * scale)), max(1, int(prod.height * scale))),
+                           Image.Resampling.LANCZOS)
+        px = area[0] + (aw - prod.width) // 2
+        py = area[3] - prod.height
+        ground_shadow(canvas, (px, py, px + prod.width, area[3]))
+        canvas.alpha_composite(prod, (px, py))
+        if is_mockup and product.is_single_chemical:
+            dish = draw_sample_dish(int(prod.width * 0.5))
+            dx = min(px + prod.width - int(dish.width * 0.35), area[2] - dish.width + int(W * 0.06))
+            dy = area[3] - dish.height + int(dish.height * 0.12)
+            ground_shadow(canvas, (dx, dy, dx + dish.width, dy + dish.height - int(dish.height * 0.1)), 70)
+            canvas.alpha_composite(dish, (dx, dy))
+        d = ImageDraw.Draw(canvas)
+        # header: brand on the left, category chip on the right
+        ink = shade(self.primary, 0.6)
+        self._brand_mark(canvas, m, int(header_h * 0.18), int(header_h * 0.66), ink)
+        cat = product.category.upper()
+        cat_font = self.fonts.get(int(24 * u))
+        cw, _ = text_size(d, cat, cat_font)
+        self._chip(d, (W - m - cw - int(36 * u), int(header_h * 0.32)), cat, cat_font, self.accent + (255,),
+                   readable_on(self.accent), int(18 * u), int(9 * u))
+        # info panel
+        if landscape or H <= W:
+            x0 = area[2] + int(W * 0.02)
+            max_w = W - m - x0
+            y = header_h + int(H * (0.12 if landscape else 0.14))
+        else:
+            x0, max_w = m, W - 2 * m
+            y = int(H * 0.815)
+        if not is_mockup or landscape or H > W:
+            font, lines, lh = fit_text(d, product.product_name, self.fonts, max_w, int(H * 0.2),
+                                       max_size=int(70 * u), min_size=int(28 * u), max_lines=3)
+        else:
+            font, lines, lh = fit_text(d, product.product_name, self.fonts, max_w, int(H * 0.24),
+                                       max_size=int(64 * u), min_size=int(26 * u), max_lines=3)
+        for ln in lines:
+            d.text((x0, y), ln, font=font, fill=shade(self.primary, 0.55))
+            y += lh
+        y += int(12 * u)
+        chip_font = self.fonts.get(int(26 * u))
+        y = self._chips_row(canvas, x0, y, max_w, self._info_bits(product), chip_font, self.primary + (255,),
+                            readable_on(self.primary), int(16 * u), int(8 * u))
+        d = ImageDraw.Draw(canvas)
+        if (landscape or H <= W) and product.key_applications:
+            afont = self.fonts.get(int(24 * u), bold=False)
+            y += int(16 * u)
+            for app in product.key_applications[:5]:
+                if y + int(32 * u) > H - footer_h - int(90 * u):
+                    break
+                line = wrap_text(d, f"• {app}", afont, max_w)[0]
+                d.text((x0, y), line, font=afont, fill=(60, 68, 82))
+                y += int(32 * u)
+        badge = self.brand.get("badge_text") or "Wholesale & Bulk Available"
+        bfont = self.fonts.get(int(26 * u))
+        while text_size(d, badge, bfont)[0] > W - 2 * m - int(52 * u) and bfont.size > 12:
+            bfont = self.fonts.get(bfont.size - 2)
+        if landscape:
+            while text_size(d, badge, bfont)[0] > max_w - int(48 * u) and bfont.size > 11:
+                bfont = self.fonts.get(bfont.size - 1)
+            self._chip(d, (x0, H - footer_h - int(62 * u)), badge, bfont, self.accent + (255,),
+                       readable_on(self.accent), int(22 * u), int(10 * u))
+        else:
+            self._chip(d, (W // 2, H - footer_h - int(72 * u)), badge, bfont, self.accent + (255,),
+                       readable_on(self.accent), int(24 * u), int(11 * u), anchor_center=True)
+        self._footer(canvas, footer_h, u)
+        return canvas
+
     # ------------------------------------------------------------ main
     def compose(self, product: ProductData, product_img: Image.Image | None,
-                template: str = "corporate_blue", size: str | tuple = "1080x1080") -> Image.Image:
+                template: str = "product_hero", size: str | tuple = "1080x1080",
+                photo: Image.Image | None = None) -> Image.Image:
+        """``product_img`` is the background-free cut-out; ``photo`` the original product photo."""
         templates = load_templates()
-        tpl = templates.get(template) or templates["corporate_blue"]
+        tpl = templates.get(template) or templates["product_hero"]
         W, H = AD_SIZES.get(size, (1080, 1080)) if isinstance(size, str) else size
+        layout = tpl.get("layout", "classic")
+        if layout == "hero":
+            if photo is not None:
+                return self.compose_hero(product, photo, (W, H))
+            layout = "studio"
+        if layout == "studio":
+            return self.compose_studio(product, product_img, (W, H))
         canvas = self._background((W, H), tpl)
         d = ImageDraw.Draw(canvas)
         u = min(W, H) / 1080
@@ -665,40 +1292,99 @@ class AdComposer:
         return canvas
 
 
+@dataclass
+class ProductPhoto:
+    photo: Image.Image | None = None     # original photo (RGB), used full-frame by the hero layout
+    cutout: Image.Image | None = None    # background removed (RGBA), used by studio layouts and video
+    source: str = ""                     # file path of the photo
+    kind: str = ""                       # input | folder | ai | web | "" (none -> printed mock-up)
+
+
 class MediaStudio:
     """High-level helper used by the pipeline."""
 
     def __init__(self, brand: dict, search_cfg: dict, searcher: ImageSearcher | None = None,
-                 remover: BackgroundRemover | None = None):
+                 remover: BackgroundRemover | None = None, photo_cfg: dict | None = None,
+                 library=None, generator=None):
+        from .product_photos import PhotoGenerator, PhotoLibrary
         self.brand = brand
         self.search_cfg = search_cfg
+        self.photo_cfg = photo_cfg or {}
         self.searcher = searcher or ImageSearcher(search_cfg)
         self.remover = remover or BackgroundRemover(enabled=bool(search_cfg.get("remove_background", True)))
+        self.library = library or PhotoLibrary(self.photo_cfg.get("photos_folder", ""))
+        self.generator = generator or PhotoGenerator(self.photo_cfg)
         self.composer = AdComposer(brand)
 
-    def get_product_cutout(self, product: ProductData, work_dir: Path, local_image: str = "",
-                           stop_event: threading.Event | None = None) -> tuple[Image.Image | None, str]:
-        """Returns (cut-out RGBA image or None, source path)."""
+    def _from_ai(self, product: ProductData, work_dir: Path) -> Path | None:
+        if not self.generator.enabled:
+            return None
+        try:
+            out = self.generator.generate(product, work_dir / "ai_photo")
+        except Exception as exc:
+            log.warning("AI product photo failed for %s: %s", product.product_name, exc)
+            return None
+        folder = self.library.folder
+        if self.photo_cfg.get("save_generated_to_folder", True) and folder and folder.is_dir():
+            from .utils import slugify
+            keep = folder / f"{slugify(product.product_name)}.png"
+            if not keep.exists():
+                keep.write_bytes(out.read_bytes())
+                self.library._index = None  # re-scan next time
+                log.info("Saved the AI photo to %s so it is reused next time.", keep)
+        return out
+
+    def get_product_photo(self, product: ProductData, work_dir: Path, local_image: str = "", input_name: str = "",
+                          stop_event: threading.Event | None = None) -> ProductPhoto:
         src: Path | None = None
+        kind = ""
         if local_image:
             p = resolve_path(local_image)
             if p and p.is_file():
-                src = p
+                src, kind = p, "input"
             else:
                 log.warning("Image file from input not found: %s", local_image)
-        if src is None and self.search_cfg.get("enabled", True):
-            src = self.searcher.find_and_download(product, work_dir, stop_event=stop_event)
+        order = self.photo_cfg.get("order") or ["folder", "ai", "web"]
+        for source in order:
+            if src is not None:
+                break
+            if stop_event is not None and stop_event.is_set():
+                raise CancelledError("stopped by user")
+            if source in ("folder", "local"):
+                src = self.library.find(product.product_name, input_name)
+                kind = "folder"
+            elif source == "ai":
+                src = self._from_ai(product, work_dir)
+                kind = "ai"
+            elif source == "web" and self.search_cfg.get("enabled", True):
+                src = self.searcher.find_and_download(product, work_dir, stop_event=stop_event)
+                kind = "web"
         if src is None:
-            return None, ""
-        img = ImageOps.exif_transpose(Image.open(src)).convert("RGBA")
-        img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
-        cutout = self.remover.remove(img)
-        return cutout, str(src)
+            return ProductPhoto()
+        img = ImageOps.exif_transpose(Image.open(src))
+        img.load()
+        has_alpha = img.mode in ("RGBA", "LA", "P") and img.convert("RGBA").getchannel("A").getextrema()[0] < 250
+        rgba = img.convert("RGBA")
+        rgba.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        cutout = self.remover.remove(rgba)
+        if has_alpha:  # a transparent PNG is already a cut-out: show it in the studio, not full-frame
+            photo = None
+        else:
+            photo = rgba.convert("RGB")
+        log.info("Product photo for %s: %s (%s)", product.product_name, Path(src).name, kind)
+        return ProductPhoto(photo=photo, cutout=cutout, source=str(src), kind=kind)
+
+    def get_product_cutout(self, product: ProductData, work_dir: Path, local_image: str = "",
+                           stop_event: threading.Event | None = None) -> tuple[Image.Image | None, str]:
+        """Backwards-compatible helper: (cut-out or None, source path)."""
+        res = self.get_product_photo(product, work_dir, local_image, stop_event=stop_event)
+        return res.cutout, res.source
 
     def make_ad(self, product: ProductData, cutout: Image.Image | None, out_path: Path,
-                template: str | None = None, size: str | None = None) -> Path:
-        img = self.composer.compose(product, cutout, template or self.brand.get("template", "corporate_blue"),
-                                    size or self.brand.get("ad_size", "1080x1080"))
+                template: str | None = None, size: str | None = None,
+                photo: Image.Image | None = None) -> Path:
+        img = self.composer.compose(product, cutout, template or self.brand.get("template", "product_hero"),
+                                    size or self.brand.get("ad_size", "1080x1080"), photo=photo)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() in (".jpg", ".jpeg"):
             img.convert("RGB").save(out_path, "JPEG", quality=92, optimize=True)
