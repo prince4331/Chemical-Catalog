@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+output/*
+!output/.gitkeep
+logs/
+config/settings.json
+config/fb_browser_profile/
+.pytest_cache/

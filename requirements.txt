@@ -1,0 +1,17 @@
+# Core
+customtkinter>=5.2
+openai>=1.40
+pillow>=10.1
+openpyxl>=3.1
+requests>=2.31
+# Image search (DuckDuckGo). Older installs may use the previous package name "duckduckgo-search".
+ddgs>=9.0
+# Background removal (downloads a ~176 MB model on first use)
+rembg>=2.0.50
+onnxruntime>=1.17
+# Promo video voice-over (ffmpeg itself is installed separately, see README)
+edge-tts>=6.1
+# Browser automation fallback for website / Facebook (then run: python -m playwright install chromium)
+playwright>=1.44
+# Tests
+pytest>=8.0

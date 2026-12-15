@@ -1,0 +1,231 @@
+"""Batch processing: runs each product through AI -> image -> ad -> video -> Excel -> publish
+on a background thread and reports progress through a thread-safe event queue."""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import Settings
+from .excel_exporter import ExcelExporter
+from .llm_client import LLMClient, LLMConfig
+from .media_studio import MediaStudio
+from .models import JobOptions, JobResult, ProductInput
+from .publishers import FacebookPublisher, PublishLedger, WebsitePublisher
+from .utils import CancelledError, TempWorkspace, cleanup_stale_temp, get_logger, slugify
+from .video_maker import VideoMaker
+
+log = get_logger("pipeline")
+
+
+class Pipeline:
+    """Processes a single product. Collaborators can be injected (used by tests)."""
+
+    def __init__(self, settings: Settings, *, llm: LLMClient | None = None, media: MediaStudio | None = None,
+                 video: VideoMaker | None = None, website: WebsitePublisher | None = None,
+                 facebook: FacebookPublisher | None = None):
+        self.settings = settings
+        eff = settings.effective()
+        self.cfg = eff
+        self.brand = eff["brand"]
+        self.llm = llm or LLMClient(LLMConfig.from_settings(eff["ai"]))
+        self.media = media or MediaStudio(self.brand, eff["image_search"])
+        self.video = video or VideoMaker(self.brand, eff["video"])
+        self.website = website or WebsitePublisher(eff["website"])
+        self.facebook = facebook or FacebookPublisher(eff["facebook"])
+        self.out_root = settings.output_dir()
+        self.excel = ExcelExporter(self.out_root / eff["excel"].get("file_name", "product_catalog.xlsx"),
+                                   eff["excel"])
+        self.ledger = PublishLedger(self.out_root / "publish_ledger.json")
+        self.attempts = int(eff["app"].get("max_retries", 3))
+        self.backoff = float(eff["app"].get("retry_backoff_seconds", 2.0))
+
+    def run(self, job: JobResult, opts: JobOptions, stop: threading.Event,
+            notify: Callable[[JobResult], None] = lambda j: None) -> JobResult:
+        assert job.input is not None
+        job.status, job.started_at = "running", time.time()
+
+        def step(name: str) -> None:
+            if stop.is_set():
+                raise CancelledError("stopped by user")
+            job.step = name
+            notify(job)
+
+        tmp = TempWorkspace(self.out_root / "_tmp", keep=bool(self.cfg["app"].get("keep_temp_files")))
+        try:
+            # 1. AI data -------------------------------------------------------
+            step("AI data")
+            job.product = self.llm.generate_product(job.input, self.brand, attempts=self.attempts,
+                                                    backoff=self.backoff, stop_event=stop)
+            out_dir = self.out_root / time.strftime("%Y-%m-%d") / slugify(job.product.product_name)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            job.output_dir = str(out_dir)
+            (out_dir / "product.json").write_text(json.dumps(job.product.to_dict(), indent=2, ensure_ascii=False),
+                                                  encoding="utf-8")
+            (out_dir / "facebook_caption.txt").write_text(job.product.facebook_short_caption, encoding="utf-8")
+            (out_dir / "website_description.txt").write_text(job.product.website_full_description, encoding="utf-8")
+
+            # 2. Image + ad ----------------------------------------------------
+            cutout = None
+            if opts.generate_ad_image or opts.generate_video:
+                step("Product image")
+                try:
+                    cutout, src = self.media.get_product_cutout(job.product, tmp.path,
+                                                                local_image=job.input.extra.get("image", ""),
+                                                                stop_event=stop)
+                    if src:
+                        kept = out_dir / ("source" + Path(src).suffix)
+                        kept.write_bytes(Path(src).read_bytes())
+                        job.source_image = str(kept)
+                    if cutout is not None:
+                        cutout.save(out_dir / "cutout.png")
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    job.errors.append(f"image: {exc}")
+                    log.warning("Image step failed for %s: %s (using placeholder art)", job.name, exc)
+                if opts.generate_ad_image:
+                    step("Ad image")
+                    job.ad_image = str(self.media.make_ad(job.product, cutout, out_dir / "ad.png"))
+                    notify(job)
+
+            # 3. Video ---------------------------------------------------------
+            if opts.generate_video:
+                step("Video")
+                try:
+                    job.video = str(self.video.make_video(job.product, Path(job.ad_image) if job.ad_image else None,
+                                                          cutout, out_dir / "promo.mp4", tmp.path / "video",
+                                                          stop_event=stop))
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    job.errors.append(f"video: {exc}")
+                    log.error("Video failed for %s: %s", job.name, exc)
+
+            # 4. Publish -------------------------------------------------------
+            skip_dupes = bool(self.cfg["app"].get("skip_already_published", True))
+            if opts.upload_website:
+                step("Website upload")
+                prev = self.ledger.get(job.product.product_name, "website") if skip_dupes else None
+                if prev:
+                    job.website_result = f"skipped (already uploaded {prev.get('at', '')})"
+                    log.info("%s already uploaded to the website on %s; skipping.", job.name, prev.get("at"))
+                else:
+                    try:
+                        job.website_result = self.website.publish(job, attempts=self.attempts, backoff=self.backoff,
+                                                                  stop_event=stop, artifacts_dir=out_dir)
+                        self.ledger.record(job.product.product_name, "website", {"result": job.website_result})
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        job.website_result = "failed"
+                        job.errors.append(f"website: {exc}")
+                        log.error("Website upload failed for %s: %s", job.name, exc)
+            if opts.post_facebook:
+                step("Facebook post")
+                prev = self.ledger.get(job.product.product_name, "facebook") if skip_dupes else None
+                if prev:
+                    job.facebook_result = f"skipped (already posted {prev.get('at', '')})"
+                    log.info("%s already posted to Facebook on %s; skipping.", job.name, prev.get("at"))
+                else:
+                    try:
+                        job.facebook_result = self.facebook.publish(job, attempts=self.attempts, backoff=self.backoff,
+                                                                    stop_event=stop)
+                        self.ledger.record(job.product.product_name, "facebook", {"result": job.facebook_result})
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        job.facebook_result = "failed"
+                        job.errors.append(f"facebook: {exc}")
+                        log.error("Facebook post failed for %s: %s", job.name, exc)
+
+            # 5. Excel (last, so it records publish results) ----------------------
+            if opts.export_excel:
+                step("Excel")
+                try:
+                    self.excel.add_job(job)
+                except Exception as exc:
+                    job.errors.append(f"excel: {exc}")
+                    log.error("Excel export failed for %s: %s", job.name, exc)
+
+            job.status = "partial" if job.errors else "done"
+        except CancelledError:
+            job.status = "cancelled"
+        except Exception as exc:
+            job.status = "failed"
+            job.errors.append(str(exc))
+            log.error("%s failed: %s", job.name, exc)
+        finally:
+            tmp.cleanup()
+            job.step = ""
+            job.finished_at = time.time()
+            notify(job)
+        return job
+
+
+class BatchRunner:
+    """Runs jobs one after another on a daemon thread. Events go to ``events`` as (kind, payload)."""
+
+    def __init__(self, settings: Settings, events: "queue.Queue[tuple[str, Any]]",
+                 pipeline_factory: Callable[[Settings], Pipeline] = Pipeline):
+        self.settings = settings
+        self.events = events
+        self.pipeline_factory = pipeline_factory
+        self.stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.jobs: list[JobResult] = []
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, items: list[ProductInput], opts: JobOptions) -> list[JobResult]:
+        if self.running:
+            raise RuntimeError("A batch is already running.")
+        self.stop_event.clear()
+        self.jobs = [JobResult(input=it) for it in items]
+        for j in self.jobs:
+            self.events.put(("job", j))
+        self._thread = threading.Thread(target=self._run, args=(list(self.jobs), replace(opts)),
+                                        name="batch-runner", daemon=True)
+        self._thread.start()
+        return self.jobs
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        if self._thread:
+            self._thread.join(timeout)
+
+    def _run(self, jobs: list[JobResult], opts: JobOptions) -> None:
+        started = time.time()
+        try:
+            removed = cleanup_stale_temp(self.settings.output_dir() / "_tmp")
+            if removed:
+                log.info("Removed %d leftover temp folders.", removed)
+            pipeline = self.pipeline_factory(self.settings)
+        except Exception as exc:
+            log.error("Could not start the batch: %s", exc)
+            for j in jobs:
+                j.status, j.errors = "failed", [str(exc)]
+                self.events.put(("job", j))
+            self.events.put(("batch_done", {"done": 0, "failed": len(jobs), "seconds": 0}))
+            return
+        log.info("Batch started: %d product(s).", len(jobs))
+        for idx, job in enumerate(jobs, start=1):
+            if self.stop_event.is_set():
+                job.status = "cancelled"
+                self.events.put(("job", job))
+                continue
+            log.info("[%d/%d] %s", idx, len(jobs), job.input.name if job.input else "?")
+            pipeline.run(job, opts, self.stop_event, notify=lambda j: self.events.put(("job", j)))
+            self.events.put(("progress", (idx, len(jobs))))
+        summary = {s: sum(1 for j in jobs if j.status == s) for s in ("done", "partial", "failed", "cancelled")}
+        summary["seconds"] = round(time.time() - started, 1)
+        log.info("Batch finished: %s", summary)
+        self.events.put(("batch_done", summary))

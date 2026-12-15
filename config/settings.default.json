@@ -1,0 +1,142 @@
+{
+  "app": {
+    "appearance_mode": "dark",
+    "color_theme": "blue",
+    "output_dir": "output",
+    "keep_temp_files": false,
+    "max_retries": 3,
+    "retry_backoff_seconds": 2.0,
+    "confirm_before_publishing": true,
+    "skip_already_published": true
+  },
+  "defaults": {
+    "generate_ad_image": true,
+    "generate_video": false,
+    "export_excel": true,
+    "upload_website": false,
+    "post_facebook": false
+  },
+  "brand": {
+    "company_name": "SM Corporation",
+    "tagline": "Wholesale Chemicals & Raw Materials",
+    "logo_path": "",
+    "primary_color": "#0B3D91",
+    "secondary_color": "#1E88E5",
+    "accent_color": "#FFB300",
+    "text_color": "#FFFFFF",
+    "badge_text": "Wholesale & Bulk Available • Mitford, Dhaka",
+    "phone": "",
+    "whatsapp": "",
+    "website": "",
+    "address": "Mitford, Dhaka, Bangladesh",
+    "template": "corporate_blue",
+    "ad_size": "1080x1080",
+    "font_path": ""
+  },
+  "ai": {
+    "provider": "groq",
+    "base_url": "https://api.groq.com/openai/v1",
+    "api_key": "",
+    "model": "",
+    "temperature": 0.4,
+    "max_tokens": 1800,
+    "timeout_seconds": 60,
+    "use_json_mode": true,
+    "business_context": "Wholesale chemical and raw materials trader in Mitford, Puran Dhaka, Bangladesh. Mainly food-grade and cosmetic chemicals, also industrial chemicals and general commercial products. Customers are factories, manufacturers, wholesalers and retailers."
+  },
+  "image_search": {
+    "enabled": true,
+    "safesearch": "on",
+    "region": "wt-wt",
+    "max_results": 15,
+    "min_width": 400,
+    "min_height": 400,
+    "query_suffix": "product packaging bag drum",
+    "remove_background": true,
+    "download_timeout_seconds": 15
+  },
+  "video": {
+    "duration_seconds": 12,
+    "fps": 25,
+    "tts_enabled": true,
+    "tts_voice": "en-US-AriaNeural",
+    "tts_rate": "+0%",
+    "background_music_path": "",
+    "generate_ambient_music": true,
+    "music_volume": 0.18,
+    "ffmpeg_path": "ffmpeg",
+    "ffprobe_path": "ffprobe"
+  },
+  "excel": {
+    "file_name": "product_catalog.xlsx",
+    "embed_thumbnails": true,
+    "thumbnail_size": 110,
+    "currency": "BDT"
+  },
+  "website": {
+    "mode": "rest",
+    "rest": {
+      "endpoint_url": "",
+      "method": "POST",
+      "auth_type": "bearer",
+      "token": "",
+      "api_key_header": "X-API-Key",
+      "send_as": "json",
+      "image_field": "image",
+      "image_upload_url": "",
+      "image_url_response_key": "url",
+      "extra_headers": {},
+      "field_mapping": {
+        "name": "{product_name}",
+        "category": "{category}",
+        "description": "{website_full_description}",
+        "short_description": "{facebook_short_caption}",
+        "formula": "{chemical_formula}",
+        "cas_number": "{cas_number}",
+        "grades": "{grades_available}",
+        "origins": "{common_origins}",
+        "packaging": "{standard_packaging}",
+        "applications": "{key_applications}",
+        "status": "draft"
+      },
+      "verify_ssl": true,
+      "timeout_seconds": 30
+    },
+    "playwright": {
+      "headless": true,
+      "login_url": "",
+      "username": "",
+      "password": "",
+      "username_selector": "input[name='email']",
+      "password_selector": "input[name='password']",
+      "login_submit_selector": "button[type='submit']",
+      "new_product_url": "",
+      "field_selectors": {
+        "input[name='name']": "{product_name}",
+        "textarea[name='description']": "{website_full_description}"
+      },
+      "image_input_selector": "input[type='file']",
+      "submit_selector": "button[type='submit']",
+      "success_selector": "",
+      "timeout_seconds": 45
+    }
+  },
+  "facebook": {
+    "mode": "graph_api",
+    "page_id": "",
+    "page_access_token": "",
+    "api_version": "v21.0",
+    "prefer_video": true,
+    "publish_as_draft": false,
+    "playwright": {
+      "headless": false,
+      "page_url": "",
+      "profile_dir": "config/fb_browser_profile",
+      "create_post_selector": "div[role='button'][aria-label*='Create post' i], div[role='button']:has-text(\"What's on your mind\")",
+      "text_box_selector": "div[role='dialog'] div[contenteditable='true']",
+      "file_input_selector": "div[role='dialog'] input[type='file']",
+      "post_button_selector": "div[role='dialog'] div[aria-label='Post'][role='button']",
+      "timeout_seconds": 90
+    }
+  }
+}

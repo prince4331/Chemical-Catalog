@@ -1,0 +1,6 @@
+# One product per line. Optional notes after "|".
+Sodium Bicarbonate | Food grade, China origin, 25kg bag
+Citric Acid Monohydrate | Food grade
+Glycerin | USP / cosmetic grade, 250kg drum
+Sodium Lauryl Ether Sulfate (SLES 70%)
+Titanium Dioxide | Industrial / cosmetic
