@@ -32,12 +32,13 @@ def option_row(parent, row: int, label: str, var: ctk.StringVar, values: list[st
     return m
 
 
-def file_row(parent, row: int, label: str, var: ctk.StringVar, filetypes, column: int = 0) -> None:
+def file_row(parent, row: int, label: str, var: ctk.StringVar, filetypes, column: int = 0,
+             folder: bool = False) -> None:
     ctk.CTkLabel(parent, text=label, anchor="w").grid(row=row, column=column, sticky="w", padx=12, pady=4)
     ctk.CTkEntry(parent, textvariable=var, width=360).grid(row=row, column=column + 1, sticky="we", padx=12, pady=4)
 
     def pick():
-        path = filedialog.askopenfilename(filetypes=filetypes)
+        path = filedialog.askdirectory() if folder else filedialog.askopenfilename(filetypes=filetypes)
         if path:
             var.set(path)
 

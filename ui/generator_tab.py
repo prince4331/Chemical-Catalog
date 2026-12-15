@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from PIL import Image
 
+from core.chem_data import pretty_formula
 from core.input_loader import dedupe, load_file
 from core.models import JobOptions, JobResult, ProductInput
 
@@ -63,12 +64,14 @@ class GeneratorTab:
             row=r, column=0, columnspan=2, sticky="w", padx=10, pady=(12, 4)); r += 1
         self.opt_vars = {
             "generate_ad_image": ctk.BooleanVar(value=defaults.get("generate_ad_image", True)),
+            "generate_spec_card": ctk.BooleanVar(value=defaults.get("generate_spec_card", False)),
             "generate_video": ctk.BooleanVar(value=defaults.get("generate_video", False)),
             "export_excel": ctk.BooleanVar(value=defaults.get("export_excel", True)),
             "upload_website": ctk.BooleanVar(value=defaults.get("upload_website", False)),
             "post_facebook": ctk.BooleanVar(value=defaults.get("post_facebook", False)),
         }
         labels = {"generate_ad_image": "Generate Commercial Ad Image",
+                  "generate_spec_card": "Also make a spec card image (optional)",
                   "generate_video": "Generate Promo Video (10-15s, 1080x1920)",
                   "export_excel": "Export to Excel",
                   "upload_website": "Auto-Upload to Website",
@@ -96,8 +99,13 @@ class GeneratorTab:
         self.status_lbl.grid(row=r, column=0, columnspan=2, sticky="we", padx=10, pady=(0, 8))
 
         # ---- preview
-        ctk.CTkLabel(right, text="Latest result", font=ctk.CTkFont(size=15, weight="bold")).grid(
-            row=0, column=0, sticky="w", padx=10, pady=(8, 4))
+        head = ctk.CTkFrame(right, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="we", padx=6, pady=(8, 4))
+        ctk.CTkLabel(head, text="Latest result", font=ctk.CTkFont(size=15, weight="bold")).pack(side="left", padx=4)
+        self.view_var = ctk.StringVar(value="Ad image")
+        self.view_switch = ctk.CTkSegmentedButton(head, values=["Ad image", "Spec card", "Product photo"],
+                                                  variable=self.view_var, command=lambda _v: self._show_image())
+        self.view_switch.pack(side="right", padx=4)
         self.preview_lbl = ctk.CTkLabel(right, text="The ad preview will appear here.", height=360)
         self.preview_lbl.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
         self.preview_text = ctk.CTkTextbox(right, height=200, wrap="word")
@@ -107,8 +115,13 @@ class GeneratorTab:
         self.open_dir_btn = ctk.CTkButton(pbtn, text="Open product folder", state="disabled",
                                           command=lambda: open_path(self._last_dir))
         self.open_dir_btn.pack(side="left", padx=4)
+        self.open_page_btn = ctk.CTkButton(pbtn, text="Open product page", state="disabled",
+                                           command=lambda: open_path(self._last_page))
+        self.open_page_btn.pack(side="left", padx=4)
         ctk.CTkButton(pbtn, text="Copy Facebook caption", command=self.copy_caption).pack(side="left", padx=4)
         self._last_dir = ""
+        self._last_page = ""
+        self._last_job = None
         self._last_caption = ""
         self._preview_image = None
 
@@ -205,18 +218,22 @@ class GeneratorTab:
     def show_job(self, job: JobResult):
         if job.status == "running" and job.step:
             self.status_lbl.configure(text=f"{job.name}: {job.step}…")
-        if job.ad_image and Path(job.ad_image).exists():
-            try:
-                img = Image.open(job.ad_image)
-                img.thumbnail((380, 380))
-                self._preview_image = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
-                self.preview_lbl.configure(image=self._preview_image, text="")
-            except Exception:
-                pass
+        self._last_job = job
+        self._show_image()
+        if job.product_page and Path(job.product_page).exists():
+            self._last_page = job.product_page
+            self.open_page_btn.configure(state="normal")
         if job.product and job.status in ("done", "partial"):
             p = job.product
             self._last_caption = p.facebook_short_caption
-            text = (f"{p.product_name}  [{p.category}]\nFormula: {p.chemical_formula}   CAS: {p.cas_number}\n"
+            chem = f"Formula: {pretty_formula(p.chemical_formula)}   CAS: {p.cas_number}"
+            if p.molecular_weight:
+                chem += f"   MW: {p.molecular_weight}"
+            if p.iupac_name:
+                chem += f"\nIUPAC: {p.iupac_name}"
+            if p.data_source:
+                chem += f"\n(checked against {p.data_source})"
+            text = (f"{p.product_name}  [{p.category}]\n{chem}\n"
                     f"Grades: {', '.join(p.grades_available)}\nPackaging: {', '.join(p.standard_packaging)}\n\n"
                     f"── Facebook caption ──\n{p.facebook_short_caption}\n\n"
                     f"── Website description ──\n{p.website_full_description}")
@@ -225,6 +242,22 @@ class GeneratorTab:
         if job.output_dir:
             self._last_dir = job.output_dir
             self.open_dir_btn.configure(state="normal")
+
+    def _show_image(self):
+        job = self._last_job
+        if job is None:
+            return
+        path = {"Ad image": job.ad_image, "Spec card": job.spec_card,
+                "Product photo": job.source_image}.get(self.view_var.get(), "") or job.ad_image
+        if not path or not Path(path).exists():
+            return
+        try:
+            img = Image.open(path)
+            img.thumbnail((420, 420))
+            self._preview_image = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
+            self.preview_lbl.configure(image=self._preview_image, text="")
+        except Exception:
+            pass
 
     def copy_caption(self):
         if self._last_caption:

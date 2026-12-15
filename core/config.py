@@ -25,6 +25,7 @@ ENV_OVERRIDES = {
     "B2B_WEBSITE_PASSWORD": ("website", "playwright", "password"),
     "B2B_FB_PAGE_ID": ("facebook", "page_id"),
     "B2B_FB_PAGE_TOKEN": ("facebook", "page_access_token"),
+    "B2B_PHOTO_AI_API_KEY": ("product_photo", "ai_api_key"),
 }
 
 

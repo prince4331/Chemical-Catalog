@@ -94,6 +94,7 @@ def settings(tmp_path) -> Settings:
     s.set("brand", "whatsapp", "+880 1000-000000")
     s.set("ai", "api_key", "test-key")
     s.set("ai", "model", "test-model")
+    s.set("chem_data", "enabled", False)  # tests that need PubChem pass a fake lookup
     s.save()
     return s
 
@@ -122,3 +123,33 @@ def fake_tts(text, voice, rate, out: Path) -> Path:
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=500:d=5",
                     "-c:a", "libmp3lame", str(out)], check=True)
     return out
+
+
+PUBCHEM_CITRIC = {
+    "cids": {"IdentifierList": {"CID": [22230]}},
+    "props": {"PropertyTable": {"Properties": [{
+        "CID": 22230, "Title": "Citric acid monohydrate",
+        "IUPACName": "2-hydroxypropane-1,2,3-tricarboxylic acid;hydrate",
+        "MolecularFormula": "C6H10O8", "MolecularWeight": "210.14",
+        "SMILES": "C(C(=O)O)C(CC(=O)O)(C(=O)O)O.O"}]}},
+    "synonyms": {"InformationList": {"Information": [{"CID": 22230, "Synonym": [
+        "Citric acid monohydrate", "5949-29-1", "Citric acid hydrate", "CHEBI:31404", "E330",
+        "HMDB0000094", "UNII-2968PHW8QP", "201-069-1"]}]}},
+}
+
+
+def fake_pubchem(data=None, calls=None):
+    """http_get(url, timeout) stand-in for PubChem's REST API."""
+    data = data or PUBCHEM_CITRIC
+
+    def get(url, timeout=None):
+        if calls is not None:
+            calls.append(url)
+        if "/cids/" in url:
+            return FakeResponse(200, data["cids"]) if data.get("cids") else FakeResponse(404, {})
+        if "/property/" in url:
+            return FakeResponse(200, data["props"])
+        if "/synonyms/" in url:
+            return FakeResponse(200, data["synonyms"])
+        return FakeResponse(404, {})
+    return get

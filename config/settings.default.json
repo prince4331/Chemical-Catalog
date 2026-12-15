@@ -14,7 +14,8 @@
     "generate_video": false,
     "export_excel": true,
     "upload_website": false,
-    "post_facebook": false
+    "post_facebook": false,
+    "generate_spec_card": false
   },
   "brand": {
     "company_name": "SM Corporation",
@@ -29,9 +30,10 @@
     "whatsapp": "",
     "website": "",
     "address": "Mitford, Dhaka, Bangladesh",
-    "template": "corporate_blue",
+    "template": "product_hero",
     "ad_size": "1080x1080",
-    "font_path": ""
+    "font_path": "",
+    "scene_image": ""
   },
   "ai": {
     "provider": "groq",
@@ -44,6 +46,36 @@
     "use_json_mode": true,
     "business_context": "Wholesale chemical and raw materials trader in Mitford, Puran Dhaka, Bangladesh. Mainly food-grade and cosmetic chemicals, also industrial chemicals and general commercial products. Customers are factories, manufacturers, wholesalers and retailers."
   },
+  "product_photo": {
+    "photos_folder": "",
+    "order": [
+      "folder",
+      "ai",
+      "web"
+    ],
+    "ai_generate": false,
+    "ai_base_url": "https://api.openai.com/v1",
+    "ai_api_key": "",
+    "ai_model": "",
+    "ai_size": "1024x1024",
+    "ai_prompt": "",
+    "ai_timeout_seconds": 120,
+    "save_generated_to_folder": true
+  },
+  "chem_data": {
+    "enabled": true,
+    "timeout_seconds": 15
+  },
+  "text_specs": {
+    "in_website_description": true,
+    "in_facebook_caption": true
+  },
+  "spec_card": {
+    "size": "1600x1000",
+    "background": "photo",
+    "bond_color": "#8B6508",
+    "atom_label_color": ""
+  },
   "image_search": {
     "enabled": true,
     "safesearch": "on",
@@ -51,7 +83,7 @@
     "max_results": 15,
     "min_width": 400,
     "min_height": 400,
-    "query_suffix": "product packaging bag drum",
+    "query_suffix": "25kg bag product photo",
     "remove_background": true,
     "download_timeout_seconds": 15
   },
@@ -97,10 +129,16 @@
         "origins": "{common_origins}",
         "packaging": "{standard_packaging}",
         "applications": "{key_applications}",
-        "status": "draft"
+        "status": "draft",
+        "description_html": "{description_html}",
+        "iupac_name": "{iupac_name}",
+        "molecular_weight": "{molecular_weight}",
+        "spec_card_image": "{spec_card_url}"
       },
       "verify_ssl": true,
-      "timeout_seconds": 30
+      "timeout_seconds": 30,
+      "main_image": "photo",
+      "upload_spec_images": true
     },
     "playwright": {
       "headless": true,
@@ -137,6 +175,7 @@
       "file_input_selector": "div[role='dialog'] input[type='file']",
       "post_button_selector": "div[role='dialog'] div[aria-label='Post'][role='button']",
       "timeout_seconds": 90
-    }
+    },
+    "include_spec_card": false
   }
 }

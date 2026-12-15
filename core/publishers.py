@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import resolve_path
+from .chem_data import PUBCHEM_PAGE, pretty_formula
 from .models import JobResult
+from .spec_card import description_html
 from .utils import get_logger, retry, safe_format, slugify
 
 log = get_logger("publish")
@@ -32,6 +34,10 @@ def _values_for(job: JobResult, extra: dict | None = None) -> dict[str, Any]:
         "notes": job.input.notes if job.input else "",
         "ad_image_path": job.ad_image,
         "video_path": job.video,
+        "spec_card_path": job.spec_card,
+        "chemical_formula_pretty": pretty_formula(job.product.chemical_formula),
+        "pubchem_url": PUBCHEM_PAGE.format(cid=job.product.pubchem_cid) if job.product.pubchem_cid else "",
+        "description_html": description_html(job.product),
         "slug": slugify(job.product.product_name),
     })
     values.update(extra or {})
@@ -167,6 +173,13 @@ class WebsitePublisher:
         headers.update(rest.get("extra_headers") or {})
         return headers
 
+    def main_image(self, job: JobResult) -> str:
+        """The product page's main picture: the clean product photo, or the ad if there is none."""
+        prefer = self.cfg.get("rest", {}).get("main_image", "photo")
+        if prefer == "photo" and job.source_image and Path(job.source_image).exists():
+            return job.source_image
+        return job.ad_image or job.source_image
+
     def _publish_rest(self, job: JobResult) -> str:
         rest = self.cfg.get("rest", {})
         endpoint = rest.get("endpoint_url", "")
@@ -179,15 +192,26 @@ class WebsitePublisher:
         headers = self._headers(rest)
         timeout = float(rest.get("timeout_seconds", 30))
         verify = bool(rest.get("verify_ssl", True))
-        image = job.ad_image or job.source_image
-        extra: dict[str, Any] = {"image_url": ""}
+        image = self.main_image(job)
+        extra: dict[str, Any] = {"image_url": "", "spec_card_url": "", "structure_image_url": ""}
 
-        if rest.get("image_upload_url") and image and Path(image).exists():
-            with open(image, "rb") as fh:
+        def upload(path: str) -> str:
+            with open(path, "rb") as fh:
                 resp = http.post(rest["image_upload_url"], headers=headers, timeout=timeout, verify=verify,
-                                 files={rest.get("image_field", "image"): (Path(image).name, fh, "image/png")})
+                                 files={rest.get("image_field", "image"): (Path(path).name, fh, _mime(path))})
             body = _check_response(resp, "image upload")
-            extra["image_url"] = _dig(body, rest.get("image_url_response_key", "url")) or ""
+            return str(_dig(body, rest.get("image_url_response_key", "url")) or "")
+
+        if rest.get("image_upload_url"):
+            if image and Path(image).exists():
+                extra["image_url"] = upload(image)
+            if rest.get("upload_spec_images", True):
+                if job.spec_card and Path(job.spec_card).exists():
+                    extra["spec_card_url"] = upload(job.spec_card)
+                if job.structure_image and Path(job.structure_image).exists():
+                    extra["structure_image_url"] = upload(job.structure_image)
+        assert job.product is not None
+        extra["description_html"] = description_html(job.product, extra["structure_image_url"])
 
         payload = render_mapping(rest.get("field_mapping") or {}, _values_for(job, extra))
         method = rest.get("method", "POST").upper()
@@ -238,7 +262,7 @@ class WebsitePublisher:
                 page.goto(url)
                 for selector, tpl in (pw_cfg.get("field_selectors") or {}).items():
                     page.fill(selector, safe_format(str(tpl), values))
-                image = job.ad_image or job.source_image
+                image = self.main_image(job)
                 if image and pw_cfg.get("image_input_selector"):
                     page.set_input_files(pw_cfg["image_input_selector"], image)
                 page.click(pw_cfg.get("submit_selector", "button[type='submit']"))
@@ -300,6 +324,12 @@ class FacebookPublisher:
                 errors.append(f"Browser: {exc}")
         raise PublishError("; ".join(errors) or f"unknown Facebook mode '{mode}'")
 
+    def photos_for(self, job: JobResult) -> list[str]:
+        photos = [p for p in [job.ad_image] if p and Path(p).exists()]
+        if self.cfg.get("include_spec_card", False) and job.spec_card and Path(job.spec_card).exists():
+            photos.append(job.spec_card)
+        return photos
+
     def caption_for(self, job: JobResult) -> str:
         assert job.product is not None
         return job.product.facebook_short_caption
@@ -321,12 +351,28 @@ class FacebookPublisher:
                                  data={"description": caption, "published": published, "access_token": token},
                                  files={"source": (Path(job.video).name, fh, "video/mp4")})
             kind = "video"
-        elif job.ad_image and Path(job.ad_image).exists():
-            with open(job.ad_image, "rb") as fh:
-                resp = http.post(f"{self.GRAPH}/{version}/{page_id}/photos", timeout=120,
-                                 data={"caption": caption, "published": published, "access_token": token},
-                                 files={"source": (Path(job.ad_image).name, fh, "image/png")})
-            kind = "photo"
+        elif self.photos_for(job):
+            photos = self.photos_for(job)
+            if len(photos) == 1:
+                with open(photos[0], "rb") as fh:
+                    resp = http.post(f"{self.GRAPH}/{version}/{page_id}/photos", timeout=120,
+                                     data={"caption": caption, "published": published, "access_token": token},
+                                     files={"source": (Path(photos[0]).name, fh, _mime(photos[0]))})
+                kind = "photo"
+            else:
+                # multi-photo post: upload each photo unpublished, then one feed post that attaches them
+                media_ids = []
+                for path in photos:
+                    with open(path, "rb") as fh:
+                        r = http.post(f"{self.GRAPH}/{version}/{page_id}/photos", timeout=120,
+                                      data={"published": "false", "access_token": token},
+                                      files={"source": (Path(path).name, fh, _mime(path))})
+                    media_ids.append(str(_check_graph(r).get("id", "")))
+                data = {"message": caption, "published": published, "access_token": token}
+                for i, mid in enumerate(media_ids):
+                    data[f"attached_media[{i}]"] = json.dumps({"media_fbid": mid})
+                resp = http.post(f"{self.GRAPH}/{version}/{page_id}/feed", timeout=60, data=data)
+                kind = f"{len(media_ids)}-photo post"
         else:
             resp = http.post(f"{self.GRAPH}/{version}/{page_id}/feed", timeout=60,
                              data={"message": caption, "published": published, "access_token": token})
@@ -367,8 +413,8 @@ class FacebookPublisher:
             raise PublishError("Log in to Facebook once with 'Open Facebook login window' first.")
         factory = self.playwright_factory or _default_playwright
         timeout_ms = int(float(pw_cfg.get("timeout_seconds", 90)) * 1000)
-        media = job.video if (self.cfg.get("prefer_video", True) and job.video and Path(job.video).exists()) \
-            else job.ad_image
+        media: Any = job.video if (self.cfg.get("prefer_video", True) and job.video and Path(job.video).exists()) \
+            else self.photos_for(job)
         with factory() as pw:
             ctx = pw.chromium.launch_persistent_context(str(self.profile_dir()),
                                                         headless=bool(pw_cfg.get("headless", False)))
@@ -392,6 +438,11 @@ class FacebookPublisher:
                 ctx.close()
         log.info("Facebook browser post finished for %s", job.name)
         return "posted via browser"
+
+
+def _mime(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    return {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4"}.get(ext, "image/png")
 
 
 def _check_graph(resp) -> Any:

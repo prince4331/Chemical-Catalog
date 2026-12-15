@@ -15,6 +15,7 @@ from typing import Any
 
 from PIL import Image
 
+from .chem_data import pretty_formula
 from .models import JobResult
 from .utils import get_logger, slugify
 
@@ -28,6 +29,10 @@ COLUMNS: list[tuple[str, str, int]] = [
     ("Category", "category", 18),
     ("Chemical Formula", "chemical_formula", 16),
     ("CAS Number", "cas_number", 14),
+    ("IUPAC Name", "iupac_name", 30),
+    ("Mol. Weight", "molecular_weight", 14),
+    ("Appearance", "appearance", 20),
+    ("PubChem", "pubchem_url", 16),
     ("Grades Available", "grades_available", 24),
     ("Common Origins", "common_origins", 20),
     ("Standard Packaging", "standard_packaging", 24),
@@ -37,7 +42,10 @@ COLUMNS: list[tuple[str, str, int]] = [
     ("Stock Status", "stock_status", 14),
     ("Website Description", "website_full_description", 70),
     ("Facebook Caption", "facebook_short_caption", 55),
+    ("Chemical Specs & Bonds", "chemical_specs_text", 50),
     ("Ad Image Path", "ad_image", 40),
+    ("Spec Card", "spec_card", 30),
+    ("Product Page", "product_page", 30),
     ("Video Path", "video", 40),
     ("Source Image", "source_image", 30),
     ("Website Upload", "website_result", 22),
@@ -45,6 +53,9 @@ COLUMNS: list[tuple[str, str, int]] = [
     ("Notes", "notes", 30),
     ("Updated", "updated", 18),
 ]
+
+
+LINK_KEYS = ("ad_image", "video", "source_image", "spec_card", "product_page", "pubchem_url")
 
 
 class ExcelExporter:
@@ -81,6 +92,10 @@ class ExcelExporter:
             "stock_status": "",
             "notes": job.input.notes if job.input else "",
             "ad_image": job.ad_image,
+            "spec_card": job.spec_card,
+            "product_page": job.product_page,
+            "pubchem_url": f"https://pubchem.ncbi.nlm.nih.gov/compound/{job.product.pubchem_cid}"
+            if job.product.pubchem_cid else "",
             "video": job.video,
             "source_image": job.source_image,
             "website_result": job.website_result,
@@ -151,14 +166,20 @@ class ExcelExporter:
                         value = ", ".join(map(str, value))
                 cell = ws.cell(row=r, column=col, value=value)
                 cell.border = border
-                cell.alignment = Alignment(vertical="top", wrap_text=key not in ("ad_image", "video", "source_image"))
+                cell.alignment = Alignment(vertical="top", wrap_text=key not in LINK_KEYS)
                 if r % 2 == 0:
                     cell.fill = stripe
                 if key == "product_name":
                     cell.font = Font(bold=True)
-                if key in ("ad_image", "video") and value and Path(str(value)).exists():
+                if key in LINK_KEYS and value and str(value).startswith("https://"):
+                    cell.hyperlink = str(value)
+                    cell.value = "Open"
+                    cell.font = Font(color="1E5BB8", underline="single")
+                elif key in LINK_KEYS and value and Path(str(value)).exists():
                     cell.hyperlink = Path(str(value)).resolve().as_uri()
                     cell.font = Font(color="1E5BB8", underline="single")
+                elif key == "chemical_formula" and value:
+                    cell.value = pretty_formula(str(value))
             ws.row_dimensions[r].height = max(60, thumb_px * 0.78) if embed else 60
 
             img_path = rec.get("ad_image") or rec.get("source_image")

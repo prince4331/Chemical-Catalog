@@ -8,6 +8,7 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 from core.llm_client import PROVIDERS, LLMClient, LLMConfig
+from core.product_photos import PhotoGenerator
 from core.publishers import FacebookPublisher
 
 from .widgets import entry_row, file_row, option_row, section_label, textbox_row
@@ -65,8 +66,58 @@ class IntegrationsTab:
                         variable=self.json_mode_var).grid(row=r, column=1, sticky="w", padx=12, pady=4); r += 1
         self.context_box = textbox_row(f, r, "Business context", ai.get("business_context", ""), height=70); r += 1
 
+        # ------------------------------------------------ product photos
+        section_label(f, "Product photos", r); r += 1
+        ph = s.get("product_photo", {})
+        self.photos_folder_var = V(value=ph.get("photos_folder", ""))
+        file_row(f, r, "Your product photos folder", self.photos_folder_var, None, folder=True); r += 1
+        ctk.CTkLabel(f, text=("Name each photo after the product, e.g. citric-acid-anhydrous.jpg. A real photo of your "
+                              "own bag or drum gives the best ad. The app looks here first."),
+                     wraplength=620, justify="left", text_color="gray70").grid(row=r, column=1, columnspan=2,
+                                                                               sticky="w", padx=12); r += 1
+        order = ph.get("order", ["folder", "ai", "web"])
+        self.photo_order_var = V(value=" → ".join(order))
+        option_row(f, r, "Where to look, in order", self.photo_order_var,
+                   ["folder → ai → web", "folder → web → ai", "folder → web", "folder → ai", "folder"]); r += 1
+
+        section_label(f, "Product photo AI (optional, paid per image)", r); r += 1
+        self.photo_ai_var = ctk.BooleanVar(value=ph.get("ai_generate", False))
+        ctk.CTkCheckBox(f, text="Make a realistic product photo with AI when the folder has none",
+                        variable=self.photo_ai_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        self.photo_base_var = V(value=ph.get("ai_base_url", "https://api.openai.com/v1"))
+        entry_row(f, r, "Image API base URL", self.photo_base_var); r += 1
+        self.photo_key_var = V(value=ph.get("ai_api_key", ""))
+        entry_row(f, r, "Image API key", self.photo_key_var, show="•",
+                  placeholder="or env var B2B_PHOTO_AI_API_KEY"); r += 1
+        self.photo_model_var = V(value=ph.get("ai_model", ""))
+        entry_row(f, r, "Image model", self.photo_model_var, placeholder="e.g. gpt-image-1"); r += 1
+        self.photo_size_var = V(value=ph.get("ai_size", "1024x1024"))
+        option_row(f, r, "Image size", self.photo_size_var, ["1024x1024", "1024x1536", "1536x1024"]); r += 1
+        self.photo_save_var = ctk.BooleanVar(value=ph.get("save_generated_to_folder", True))
+        ctk.CTkCheckBox(f, text="Save AI photos into the photos folder so each product is paid for once",
+                        variable=self.photo_save_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        ctk.CTkButton(f, text="Test image API", width=140, fg_color="gray30", command=self.test_photo_ai).grid(
+            row=r, column=1, sticky="w", padx=12, pady=4); r += 1
+
+        section_label(f, "Chemical data", r); r += 1
+        cd = s.get("chem_data", {})
+        self.chem_var = ctk.BooleanVar(value=cd.get("enabled", True))
+        ctk.CTkCheckBox(f, text=("Check formula, CAS and IUPAC name against PubChem (free) and draw the bond "
+                                 "structure"), variable=self.chem_var).grid(row=r, column=1, sticky="w", padx=12,
+                                                                           pady=3); r += 1
+        ts = s.get("text_specs", {})
+        self.ts_web_var = ctk.BooleanVar(value=ts.get("in_website_description", True))
+        ctk.CTkCheckBox(f, text="Write formula, CAS, IUPAC name and bond details into the website description text",
+                        variable=self.ts_web_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        self.ts_fb_var = ctk.BooleanVar(value=ts.get("in_facebook_caption", True))
+        ctk.CTkCheckBox(f, text="Add a short spec and bond list to the Facebook caption",
+                        variable=self.ts_fb_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        sc = s.get("spec_card", {})
+        self.spec_size_var = V(value=sc.get("size", "1600x1000"))
+        option_row(f, r, "Spec card size", self.spec_size_var, ["1600x1000", "1080x1350", "1080x1080"]); r += 1
+
         # -------------------------------------------------- image search
-        section_label(f, "Product image search", r); r += 1
+        section_label(f, "Product image search (web)", r); r += 1
         im = s["image_search"]
         self.img_enabled = ctk.BooleanVar(value=im.get("enabled", True))
         self.rembg_var = ctk.BooleanVar(value=im.get("remove_background", True))
@@ -120,7 +171,9 @@ class IntegrationsTab:
                                        json.dumps(rest.get("field_mapping", {}), indent=2), height=170); r += 1
         ctk.CTkLabel(f, text="Placeholders: {product_name} {category} {chemical_formula} {cas_number} "
                              "{grades_available} {common_origins} {standard_packaging} {key_applications} "
-                             "{website_full_description} {facebook_short_caption} {price} {moq} {image_url} {slug}",
+                             "{website_full_description} {facebook_short_caption} {price} {moq} {image_url} {slug} "
+                             "{description_html} {spec_card_url} {structure_image_url} {iupac_name} "
+                             "{molecular_weight} {pubchem_url} {chemical_formula_pretty}",
                      wraplength=620, justify="left", text_color="gray70").grid(row=r, column=1, columnspan=2,
                                                                                sticky="w", padx=12); r += 1
         self.pw_login = V(value=pw.get("login_url", ""))
@@ -160,6 +213,9 @@ class IntegrationsTab:
         self.fb_draft = ctk.BooleanVar(value=fb.get("publish_as_draft", False))
         ctk.CTkCheckBox(f, text="Upload as unpublished (review in Meta Business Suite before it goes live)",
                         variable=self.fb_draft).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        self.fb_spec = ctk.BooleanVar(value=fb.get("include_spec_card", False))
+        ctk.CTkCheckBox(f, text="Add the chemical spec card as a second photo in the post",
+                        variable=self.fb_spec).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
         self.fb_page_url = V(value=fb.get("playwright", {}).get("page_url", ""))
         entry_row(f, r, "Browser: Page URL", self.fb_page_url, placeholder="https://www.facebook.com/YourPage"); r += 1
         ctk.CTkButton(f, text="Open Facebook login window (browser mode)", fg_color="gray30",
@@ -216,6 +272,21 @@ class IntegrationsTab:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def test_photo_ai(self):
+        cfg = {"ai_generate": True, "ai_base_url": self.photo_base_var.get().strip(),
+               "ai_api_key": self.photo_key_var.get().strip() or self.app.settings.get("product_photo", "ai_api_key"),
+               "ai_model": self.photo_model_var.get().strip()}
+
+        def work():
+            try:
+                msg = PhotoGenerator(cfg).test()
+                self.app.after(0, lambda: messagebox.showinfo("Product photo AI", msg))
+            except Exception as exc:
+                err = str(exc)
+                self.app.after(0, lambda: messagebox.showerror("Product photo AI", err))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def fb_login(self):
         self.save(quiet=True)
         pub = FacebookPublisher(self.app.settings.section("facebook"))
@@ -254,6 +325,18 @@ class IntegrationsTab:
         st = self.app.settings
         for k, v in self.collect_ai().items():
             st.set("ai", k, v)
+        st.set("product_photo", "photos_folder", self.photos_folder_var.get().strip())
+        st.set("product_photo", "order", [x.strip() for x in self.photo_order_var.get().split("→") if x.strip()])
+        st.set("product_photo", "ai_generate", bool(self.photo_ai_var.get()))
+        st.set("product_photo", "ai_base_url", self.photo_base_var.get().strip())
+        st.set("product_photo", "ai_api_key", self.photo_key_var.get().strip())
+        st.set("product_photo", "ai_model", self.photo_model_var.get().strip())
+        st.set("product_photo", "ai_size", self.photo_size_var.get())
+        st.set("product_photo", "save_generated_to_folder", bool(self.photo_save_var.get()))
+        st.set("chem_data", "enabled", bool(self.chem_var.get()))
+        st.set("text_specs", "in_website_description", bool(self.ts_web_var.get()))
+        st.set("text_specs", "in_facebook_caption", bool(self.ts_fb_var.get()))
+        st.set("spec_card", "size", self.spec_size_var.get())
         st.set("image_search", "enabled", bool(self.img_enabled.get()))
         st.set("image_search", "remove_background", bool(self.rembg_var.get()))
         st.set("image_search", "query_suffix", self.query_suffix_var.get().strip())
@@ -286,6 +369,7 @@ class IntegrationsTab:
         st.set("facebook", "page_access_token", self.fb_token.get().strip())
         st.set("facebook", "api_version", self.fb_version.get().strip() or "v21.0")
         st.set("facebook", "prefer_video", bool(self.fb_video.get()))
+        st.set("facebook", "include_spec_card", bool(self.fb_spec.get()))
         st.set("facebook", "publish_as_draft", bool(self.fb_draft.get()))
         st.set("facebook", "playwright", "page_url", self.fb_page_url.get().strip())
         st.save()

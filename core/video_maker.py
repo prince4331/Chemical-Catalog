@@ -12,8 +12,9 @@ from typing import Callable
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from .config import resolve_path
-from .media_studio import (FontManager, fit_text, hex_to_rgb, readable_on, shade, text_size,
+from .media_studio import (FontManager, draw_formula, fit_text, hex_to_rgb, readable_on, shade, text_size,
                            wrap_text)
+from .chem_data import pretty_formula
 from .models import ProductData
 from .utils import CancelledError, get_logger
 
@@ -148,11 +149,48 @@ class VideoMaker:
             y += lh
         sub = product.category
         if product.chemical_formula != "N/A":
-            sub += f"  •  {product.chemical_formula}"
+            sub += f"  •  {pretty_formula(product.chemical_formula)}"
         sfont = self.fonts.get(44, bold=False)
         tw, _ = text_size(d, sub, sfont)
         d.text(((W - tw) // 2, y + 14), sub, font=sfont, fill=self.accent)
         return layer
+
+    def _spec_layer(self, product: ProductData, structure: Image.Image | None) -> Image.Image:
+        """Formula / CAS / weight on the left, the bond structure on the right."""
+        width, h = W - 140, 520
+        card = Image.new("RGBA", (width, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(card)
+        d.rounded_rectangle((0, 0, width - 1, h - 1), radius=40, fill=(255, 255, 255, 240))
+        d.rounded_rectangle((0, 0, 16, h - 1), radius=8, fill=self.accent + (255,))
+        d.text((60, 44), "Chemical Specs", font=self.fonts.get(54), fill=self.primary)
+        lf = self.fonts.get(34, bold=False)
+        vf = self.fonts.get(44)
+        y = 140
+        text_w = 470 if structure is not None else width - 120
+        rows = []
+        if product.chemical_formula not in ("", "N/A"):
+            rows.append(("Formula", product.chemical_formula, True))
+        if product.cas_number not in ("", "N/A"):
+            rows.append(("CAS", product.cas_number, False))
+        if product.molecular_weight:
+            rows.append(("Mol. weight", product.molecular_weight, False))
+        if product.e_number:
+            rows.append(("E number", product.e_number, False))
+        for label, value, is_formula in rows[:4]:
+            d.text((60, y), label, font=lf, fill=(90, 98, 112))
+            if is_formula:
+                draw_formula(d, (60, y + 40), value, vf, (24, 30, 40))
+            else:
+                vfont, vl, _ = fit_text(d, value, self.fonts, text_w, 60, max_size=44, min_size=24, max_lines=1)
+                d.text((60, y + 40), vl[0] if vl else value, font=vfont, fill=(24, 30, 40))
+            y += 92
+        if structure is not None:
+            st = structure.copy()
+            box = (width - 60 - 400, 60, width - 50, h - 40)
+            st.thumbnail((box[2] - box[0], box[3] - box[1]), Image.Resampling.LANCZOS)
+            card.alpha_composite(st, (box[0] + (box[2] - box[0] - st.width) // 2,
+                                      box[1] + (box[3] - box[1] - st.height) // 2))
+        return card
 
     def _cta_layer(self, product: ProductData) -> Image.Image:
         contact = []
@@ -202,7 +240,8 @@ class VideoMaker:
 
     # -------------------------------------------------------------- main
     def make_video(self, product: ProductData, ad_image_path: Path | None, cutout: Image.Image | None,
-                   out_path: Path, work_dir: Path, stop_event: threading.Event | None = None) -> Path:
+                   out_path: Path, work_dir: Path, stop_event: threading.Event | None = None,
+                   structure: Image.Image | None = None) -> Path:
         if not self.available():
             raise VideoError("ffmpeg was not found. Install it and/or set its path in AI & Integrations.")
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -242,9 +281,18 @@ class VideoMaker:
         cta = self._cta_layer(product)
         logo_bar = self._logo_bar() if show_logo_bar else None
 
-        # Scene timings (seconds)
-        s1_end = target * 0.42
-        s2_end = target * 0.72
+        # Scenes: (layer, start, end, y, slide-in from x). Times in seconds.
+        has_spec = product.is_single_chemical and (structure is not None or product.chemical_formula != "N/A")
+        if has_spec:
+            spec = self._spec_layer(product, structure)
+            marks = [0.5, target * 0.32, target * 0.55, target * 0.76]
+            scenes = [(title, marks[0], marks[1], 1380, W), (spec, marks[1], marks[2], 1210, W),
+                      (apps, marks[2], marks[3], 1210, W), (cta, marks[3], None, 1210, -cta.width)]
+        else:
+            marks = [0.5, target * 0.42, target * 0.72]
+            scenes = [(title, marks[0], marks[1], 1380, W), (apps, marks[1], marks[2], 1210, W),
+                      (cta, marks[2], None, 1210, -cta.width)]
+        s1_end = marks[1]
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
         silent = work_dir / "video_silent.mp4"
@@ -257,7 +305,7 @@ class VideoMaker:
                 if stop_event is not None and stop_event.is_set():
                     raise CancelledError("stopped by user")
                 t = i / fps
-                frame = self._frame(t, target, s1_end, s2_end, bg, hero, title, apps, cta, logo_bar)
+                frame = self._frame(t, target, s1_end, bg, hero, scenes, logo_bar)
                 assert proc.stdin is not None
                 proc.stdin.write(frame.convert("RGB").tobytes())
             assert proc.stdin is not None
@@ -291,7 +339,7 @@ class VideoMaker:
         d.text((x, 45), self.brand.get("company_name") or "", font=font, fill=(255, 255, 255))
         return bar
 
-    def _frame(self, t, total, s1_end, s2_end, bg, hero, title, apps, cta, logo_bar) -> Image.Image:
+    def _frame(self, t, total, s1_end, bg, hero, scenes, logo_bar) -> Image.Image:
         frame = bg.copy()
         # gentle Ken Burns zoom on the hero for the whole video
         zoom = 1.0 + 0.06 * (t / total)
@@ -318,9 +366,8 @@ class VideoMaker:
                 lay.putalpha(layer.getchannel("A").point(lambda a: int(a * alpha)))
             frame.alpha_composite(lay, (x, y))
 
-        place(title, 0.5, 1380, end=s1_end)
-        place(apps, s1_end, 1210, end=s2_end)
-        place(cta, s2_end, 1210, from_x=-cta.width)
+        for layer, start, end, y, from_x in scenes:
+            place(layer, start, y, end=end, from_x=from_x)
         # pulsing badge at the bottom
         if t > 0.8:
             pulse = 1 + 0.04 * math.sin(t * 4)

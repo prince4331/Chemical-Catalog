@@ -121,6 +121,8 @@ Return ONLY one JSON object (no markdown, no commentary) with exactly these keys
   "common_origins": [string]  // typical source countries in the Bangladesh import market, e.g. "China", "India", "Malaysia",
   "standard_packaging": [string]  // e.g. "25kg Bag", "50kg Drum", "210kg Drum", "1MT IBC",
   "key_applications": [string]  // 4-8 concrete industries/uses,
+  "appearance": string  // physical form, e.g. "White crystalline powder", "Colourless viscous liquid",
+  "synonyms": [string]  // 2-5 common trade/market names, e.g. "Sour salt",
   "website_full_description": string,
   "facebook_short_caption": string
 }}
