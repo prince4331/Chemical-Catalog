@@ -7,7 +7,7 @@ import os
 import platform
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -262,7 +262,8 @@ class ImageSearcher:
             return None
 
     def find_and_download(self, product: ProductData, dest_dir: Path, *, tries: int = 6,
-                          stop_event: threading.Event | None = None) -> Path | None:
+                          stop_event: threading.Event | None = None,
+                          accept: Callable[[Path], bool] | None = None) -> Path | None:
         try:
             cands = self.candidates(product)
         except Exception as exc:
@@ -272,6 +273,8 @@ class ImageSearcher:
             if stop_event is not None and stop_event.is_set():
                 raise CancelledError("stopped by user")
             path = self.download_valid(cand.url, dest_dir / f"source_{i}")
+            if path and accept is not None and not accept(path):
+                continue
             if path:
                 log.info("Picked product image %dx%d from %s", cand.width, cand.height, cand.source or cand.url[:60])
                 return path
@@ -1394,6 +1397,7 @@ class ProductPhoto:
     source: str = ""                     # file path of the photo
     kind: str = ""                       # input | folder | stock | ai | web | "" (none -> printed mock-up)
     credit: dict | None = None           # stock photos: provider, photographer, licence, page link
+    qa_rejected: list = field(default_factory=list)  # photos the AI quality check refused, with why
 
 
 class MediaStudio:
@@ -1401,7 +1405,7 @@ class MediaStudio:
 
     def __init__(self, brand: dict, search_cfg: dict, searcher: ImageSearcher | None = None,
                  remover: BackgroundRemover | None = None, photo_cfg: dict | None = None,
-                 library=None, generator=None, stock_cfg: dict | None = None, stock=None):
+                 library=None, generator=None, stock_cfg: dict | None = None, stock=None, qa=None):
         from .product_photos import PhotoGenerator, PhotoLibrary
         from .stock_photos import StockPhotoSearcher
         self.brand = brand
@@ -1413,6 +1417,24 @@ class MediaStudio:
         self.generator = generator or PhotoGenerator(self.photo_cfg)
         self.stock = stock or StockPhotoSearcher(stock_cfg if stock_cfg is not None else {"enabled": False})
         self.composer = AdComposer(brand)
+        from .vision_qa import VisionQA
+        self.qa = qa or VisionQA({"enabled": False})
+
+    def _qa_gate(self, product: ProductData, rejected: list[dict]) -> Callable[[Path], bool] | None:
+        """accept(path) for photo searches: the AI quality check, at most ``max_photo_checks`` per product."""
+        if not self.qa.check_photos:
+            return None
+        budget = [int(self.qa.cfg.get("max_photo_checks", 6))]
+
+        def accept(path: Path) -> bool:
+            if budget[0] <= 0:
+                return False         # out of checks: don't use unchecked internet photos
+            budget[0] -= 1
+            v = self.qa.check_photo(product, path)
+            if not v.ok:
+                rejected.append({"photo": Path(path).name, "reason": v.reason})
+            return v.ok
+        return accept
 
     def _from_ai(self, product: ProductData, work_dir: Path) -> Path | None:
         if not self.generator.enabled:
@@ -1444,6 +1466,8 @@ class MediaStudio:
             else:
                 log.warning("Image file from input not found: %s", local_image)
         order = self.photo_cfg.get("order") or ["folder", "stock", "ai", "web"]
+        rejected: list[dict] = []
+        accept = self._qa_gate(product, rejected)
         for source in order:
             if src is not None:
                 break
@@ -1453,7 +1477,7 @@ class MediaStudio:
                 src = self.library.find(product.product_name, input_name)
                 kind = "folder"
             elif source == "stock":
-                found = self.stock.find(product, work_dir, stop_event=stop_event)
+                found = self.stock.find(product, work_dir, stop_event=stop_event, accept=accept)
                 if found:
                     src, kind, credit = Path(found.path), "stock", found.credit()
             elif source == "ai":
@@ -1461,11 +1485,13 @@ class MediaStudio:
                     continue
                 src = self._from_ai(product, work_dir)
                 kind = "ai"
+                if src is not None and accept is not None and not accept(src):
+                    src = None
             elif source == "web" and self.search_cfg.get("enabled", True):
-                src = self.searcher.find_and_download(product, work_dir, stop_event=stop_event)
+                src = self.searcher.find_and_download(product, work_dir, stop_event=stop_event, accept=accept)
                 kind = "web"
         if src is None:
-            return ProductPhoto()
+            return ProductPhoto(qa_rejected=rejected)
         img = ImageOps.exif_transpose(Image.open(src))
         img.load()
         has_alpha = img.mode in ("RGBA", "LA", "P") and img.convert("RGBA").getchannel("A").getextrema()[0] < 250
@@ -1477,7 +1503,8 @@ class MediaStudio:
         else:
             photo = rgba.convert("RGB")
         log.info("Product photo for %s: %s (%s)", product.product_name, Path(src).name, kind)
-        return ProductPhoto(photo=photo, cutout=cutout, source=str(src), kind=kind, credit=credit)
+        return ProductPhoto(photo=photo, cutout=cutout, source=str(src), kind=kind, credit=credit,
+                            qa_rejected=rejected)
 
     def get_product_cutout(self, product: ProductData, work_dir: Path, local_image: str = "",
                            stop_event: threading.Event | None = None) -> tuple[Image.Image | None, str]:
