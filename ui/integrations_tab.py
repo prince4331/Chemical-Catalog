@@ -94,7 +94,8 @@ class IntegrationsTab:
         self.photo_model_var = V(value=ph.get("ai_model", ""))
         entry_row(f, r, "Image model", self.photo_model_var, placeholder="e.g. gpt-image-1"); r += 1
         self.photo_size_var = V(value=ph.get("ai_size", "1024x1024"))
-        option_row(f, r, "Image size", self.photo_size_var, ["1024x1024", "1024x1536", "1536x1024"]); r += 1
+        option_row(f, r, "Image size", self.photo_size_var,
+                   ["1024x1024", "1024x1536", "1536x1024", "2048x2048"]); r += 1
         self.photo_save_var = ctk.BooleanVar(value=ph.get("save_generated_to_folder", True))
         ctk.CTkCheckBox(f, text="Save AI photos into the photos folder so each product is paid for once",
                         variable=self.photo_save_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
