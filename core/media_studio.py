@@ -193,7 +193,10 @@ class ImageSearcher:
         with DDGS() as ddgs:
             try:
                 return list(ddgs.images(query, backend="duckduckgo", **kwargs))
-            except TypeError:
+            except TypeError:  # older ddgs without the backend kwarg
+                return list(ddgs.images(query, **kwargs))
+            except Exception as exc:  # backend blocked/broken – retry with the default backend
+                log.warning("DuckDuckGo backend failed (%s) – retrying with the default backend.", exc)
                 return list(ddgs.images(query, **kwargs))
 
     def build_query(self, product: ProductData) -> str:
