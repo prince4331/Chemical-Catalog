@@ -33,6 +33,37 @@ DEFAULT_PHOTO_PROMPT = (
     "Soft natural daylight, realistic shadows, sharp focus on the package, photorealistic, 50mm lens."
 )
 
+# A full commercial advert photo (no text). The product stands on the RIGHT so the app can put the
+# headline, selling points and order button on the empty LEFT side.
+DEFAULT_SCENE_PROMPT = (
+    "High-end commercial advertising photograph for {product_name} ({appearance}). Hero product: a {package} "
+    "standing on the right side of the frame on a glossy round display podium, with a small glass bowl of "
+    "the product in front of it{props_clause}. Background: rich {mood} colour studio backdrop with a soft "
+    "spotlight glow behind the product, gentle light rays and soft bokeh. Keep the left 45% of the image "
+    "clean, simple and uncluttered (only background) for advert text. Clean unbranded packaging with a blank "
+    "label: no text, no letters, no numbers, no logos, no watermark. Cinematic studio lighting, rim light, "
+    "crisp reflections, photorealistic, sharp focus, advertising photography."
+)
+
+# Puts the user's own product photo into the same kind of scene (images.edit).
+DEFAULT_EDIT_PROMPT = (
+    "Turn this product photo into a high-end commercial advert photo. Keep the product exactly as it is "
+    "(same shape, same packaging, same label) and place it standing on the right side of the frame on a "
+    "glossy round display podium{props_clause}, with a small glass bowl of {product_name} ({appearance}) in "
+    "front. Background: rich {mood} colour studio backdrop with a soft spotlight glow, gentle light rays "
+    "and bokeh. Keep the left 45% of the image clean (only background) for advert text. Do not add any new "
+    "text, logos or watermarks. Cinematic studio lighting, realistic shadows and reflections, photorealistic."
+)
+
+COLOUR_NAMES = [((245, 124, 0), "warm orange"), ((211, 47, 47), "deep red"), ((251, 192, 45), "golden yellow"),
+                ((56, 142, 60), "fresh green"), ((30, 136, 229), "fresh blue"), ((123, 31, 162), "royal purple"),
+                ((236, 64, 122), "soft pink"), ((121, 85, 72), "warm brown"), ((0, 150, 136), "teal"),
+                ((11, 61, 145), "deep blue"), ((150, 150, 155), "silver grey")]
+
+
+def colour_name(rgb: tuple) -> str:
+    return min(COLOUR_NAMES, key=lambda cn: sum((a - b) ** 2 for a, b in zip(cn[0], rgb)))[1]
+
 
 def _norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
@@ -85,7 +116,13 @@ class PhotoGenerator:
 
     @property
     def enabled(self) -> bool:
+        """Plain product photos from AI (the "ai" photo source)."""
         return bool(self.cfg.get("ai_generate")) and bool(self.cfg.get("ai_model"))
+
+    @property
+    def configured(self) -> bool:
+        """Model, base URL and key are set, so AI ad images can be made."""
+        return bool(self.cfg.get("ai_model") and self.cfg.get("ai_base_url") and self.cfg.get("ai_api_key"))
 
     @property
     def client(self):
@@ -101,7 +138,8 @@ class PhotoGenerator:
                                       timeout=float(self.cfg.get("ai_timeout_seconds", 120)), max_retries=0)
             return self._client
 
-    def build_prompt(self, product: ProductData) -> str:
+    def build_prompt(self, product: ProductData, mode: str = "photo") -> str:
+        """mode: photo (plain package photo), scene (full commercial advert photo) or edit (own photo)."""
         pack = (product.standard_packaging[0] if product.standard_packaging else "25kg bag").lower()
         if "drum" in pack:
             package = "blue HDPE chemical drum"
@@ -111,28 +149,50 @@ class PhotoGenerator:
             package = "IBC tote container"
         else:
             package = "white woven polypropylene 25 kg sack"
-        tpl = self.cfg.get("ai_prompt") or DEFAULT_PHOTO_PROMPT
+        if mode == "scene":
+            tpl = self.cfg.get("ai_scene_prompt") or DEFAULT_SCENE_PROMPT
+        elif mode == "edit":
+            tpl = self.cfg.get("ai_edit_prompt") or DEFAULT_EDIT_PROMPT
+        else:
+            tpl = self.cfg.get("ai_prompt") or DEFAULT_PHOTO_PROMPT
+        from .commercial import mood_colour
+        props = [x for x in product.ad_props if x][:4]
         values = {"product_name": product.product_name, "package": package,
                   "appearance": product.appearance or "white crystalline powder",
-                  "category": product.category}
+                  "category": product.category,
+                  "mood": colour_name(mood_colour(product, None, (30, 136, 229))),
+                  "props": ", ".join(props),
+                  "props_clause": (", surrounded by " + ", ".join(props)) if props else "",
+                  "headline": product.ad_headline}
         try:
             return tpl.format(**values)
         except (KeyError, IndexError, ValueError):
             return tpl
 
-    def generate(self, product: ProductData, dest: Path) -> Path:
-        prompt = self.build_prompt(product)
+    def generate(self, product: ProductData, dest: Path, mode: str = "photo",
+                 source_image: Path | None = None) -> Path:
+        """Makes one image. With mode "edit" and a source image, the real photo goes into the scene."""
+        if mode == "edit" and not source_image:
+            mode = "scene"
+        prompt = self.build_prompt(product, mode)
         kwargs: dict[str, Any] = dict(model=self.cfg.get("ai_model"), prompt=prompt, n=1,
                                       size=self.cfg.get("ai_size") or "1024x1024")
         if self.cfg.get("ai_response_b64", True):
             kwargs["response_format"] = "b64_json"
+
+        def call():
+            if mode == "edit":
+                with open(source_image, "rb") as fh:
+                    return self.client.images.edit(image=fh, **kwargs)
+            return self.client.images.generate(**kwargs)
+
         try:
-            resp = self.client.images.generate(**kwargs)
+            resp = call()
         except Exception as exc:
             # gpt-image-1 rejects response_format (it always returns base64)
             if "response_format" in str(exc) and "response_format" in kwargs:
                 kwargs.pop("response_format")
-                resp = self.client.images.generate(**kwargs)
+                resp = call()
             else:
                 raise
         item = resp.data[0]
@@ -151,7 +211,7 @@ class PhotoGenerator:
         dest.parent.mkdir(parents=True, exist_ok=True)
         out = dest.with_suffix(".png")
         img.save(out, "PNG")
-        log.info("Generated a product photo for %s (%dx%d).", product.product_name, img.width, img.height)
+        log.info("AI made a %s image for %s (%dx%d).", mode, product.product_name, img.width, img.height)
         return out
 
     def test(self) -> str:
@@ -164,4 +224,5 @@ def photo_slug(product: ProductData) -> str:
     return slugify(product.product_name)
 
 
-__all__ = ["PhotoLibrary", "PhotoGenerator", "DEFAULT_PHOTO_PROMPT", "PHOTO_EXTS"]
+__all__ = ["PhotoLibrary", "PhotoGenerator", "DEFAULT_PHOTO_PROMPT", "DEFAULT_SCENE_PROMPT",
+           "DEFAULT_EDIT_PROMPT", "PHOTO_EXTS", "colour_name"]

@@ -15,10 +15,11 @@ PRODUCT_FIELDS = [
     "common_origins", "standard_packaging", "key_applications",
     "website_full_description", "facebook_short_caption",
 ]
-LIST_FIELDS = {"grades_available", "common_origins", "standard_packaging", "key_applications", "synonyms"}
+LIST_FIELDS = {"grades_available", "common_origins", "standard_packaging", "key_applications", "synonyms",
+               "ad_benefits", "ad_props"}
 OPTIONAL_STR_FIELDS = ["appearance", "iupac_name", "molecular_weight", "smiles", "pubchem_cid",
                        "chebi_id", "hmdb_id", "e_number", "data_source", "chemical_specs_text",
-                       "description_body", "caption_body"]
+                       "description_body", "caption_body", "ad_headline", "ad_color"]
 
 
 def normalize_category(value: str | None) -> str:
@@ -64,6 +65,11 @@ class ProductData:
     chemical_specs_text: str = ""
     description_body: str = ""
     caption_body: str = ""
+    # Ad copy and look suggested by the AI (all optional; the ad falls back to sensible defaults).
+    ad_headline: str = ""
+    ad_color: str = ""
+    ad_benefits: list[str] = field(default_factory=list)
+    ad_props: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], fallback_name: str = "") -> "ProductData":
@@ -97,6 +103,9 @@ class ProductData:
         for key in OPTIONAL_STR_FIELDS:
             setattr(obj, key, clean_str(key, ""))
         obj.synonyms = as_list(data.get("synonyms"))[:8]
+        obj.ad_benefits = [b[:40] for b in as_list(data.get("ad_benefits"))][:3]
+        obj.ad_props = as_list(data.get("ad_props"))[:4]
+        obj.ad_headline = obj.ad_headline[:60]
         if not obj.website_full_description:
             raise ValueError("AI response has an empty website_full_description")
         if not obj.facebook_short_caption:
@@ -136,6 +145,10 @@ class JobOptions:
     export_excel: bool = True
     upload_website: bool = False
     post_facebook: bool = False
+    # How the ad image is made: "" = use settings, "design" = free built-in design, "ai" = AI image.
+    ad_style: str = ""
+    # With "ai": put the real product photo into the AI scene (None = use settings).
+    ai_use_my_photo: bool | None = None
 
 
 @dataclass

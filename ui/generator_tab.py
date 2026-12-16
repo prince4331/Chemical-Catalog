@@ -80,6 +80,22 @@ class GeneratorTab:
             ctk.CTkCheckBox(left, text=labels[key], variable=var).grid(
                 row=r, column=0, columnspan=2, sticky="w", padx=14, pady=3)
             r += 1
+        # ---- how the ad image is made
+        pcfg = app.settings.get("product_photo", default={}) or {}
+        ctk.CTkLabel(left, text="Ad image style", font=ctk.CTkFont(size=15, weight="bold")).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=10, pady=(12, 4)); r += 1
+        self.STYLE_LABELS = {"design": "Design (free)", "ai": "AI image (paid)"}
+        self.style_var = ctk.StringVar(value=self.STYLE_LABELS.get(pcfg.get("ad_style", "design"), "Design (free)"))
+        ctk.CTkSegmentedButton(left, values=list(self.STYLE_LABELS.values()), variable=self.style_var,
+                               command=lambda _v: self._style_changed()).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=14, pady=3); r += 1
+        self.my_photo_var = ctk.BooleanVar(value=pcfg.get("ai_use_my_photo", True))
+        self.my_photo_chk = ctk.CTkCheckBox(left, text="Put my own product photo into the AI scene (when I have one)",
+                                            variable=self.my_photo_var)
+        self.my_photo_chk.grid(row=r, column=0, columnspan=2, sticky="w", padx=14, pady=3); r += 1
+        self.style_hint = ctk.CTkLabel(left, text="", anchor="w", justify="left", text_color="gray60", wraplength=430)
+        self.style_hint.grid(row=r, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 4)); r += 1
+        self._style_changed()
         ctk.CTkButton(left, text="Save these toggles as default", fg_color="gray30",
                       command=self.save_defaults).grid(row=r, column=0, columnspan=2, sticky="w", padx=14, pady=6)
         r += 1
@@ -164,12 +180,32 @@ class GeneratorTab:
         self.items = []
         self._refresh_list()
 
+    def ad_style(self) -> str:
+        return "ai" if self.style_var.get() == self.STYLE_LABELS["ai"] else "design"
+
+    def _style_changed(self):
+        ai = self.ad_style() == "ai"
+        self.my_photo_chk.configure(state="normal" if ai else "disabled")
+        if ai:
+            text = ("An AI image model makes a full advert photo (podium, props, lighting) and the app adds your "
+                    "headline, selling points and order button. Costs money per image; set the model and key in "
+                    "AI & Integrations > Product photo AI.")
+        else:
+            text = ("Free: your product photo (or a printed bag with your label) on a lit podium in the product's "
+                    "own colour, with headline, 3 selling points and an order button.")
+        self.style_hint.configure(text=text)
+
     def options(self) -> JobOptions:
-        return JobOptions(**{k: bool(v.get()) for k, v in self.opt_vars.items()})
+        opts = JobOptions(**{k: bool(v.get()) for k, v in self.opt_vars.items()})
+        opts.ad_style = self.ad_style()
+        opts.ai_use_my_photo = bool(self.my_photo_var.get())
+        return opts
 
     def save_defaults(self):
         for k, v in self.opt_vars.items():
             self.app.settings.set("defaults", k, bool(v.get()))
+        self.app.settings.set("product_photo", "ad_style", self.ad_style())
+        self.app.settings.set("product_photo", "ai_use_my_photo", bool(self.my_photo_var.get()))
         self.app.settings.save()
         self.status_lbl.configure(text="Default toggles saved.")
 

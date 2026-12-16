@@ -87,12 +87,16 @@ class Pipeline:
 
             # 2. Image + ad ----------------------------------------------------
             photo = ProductPhoto()
+            pcfg = self.cfg.get("product_photo", {}) or {}
+            ad_style = (opts.ad_style or pcfg.get("ad_style") or "design").lower()
+            use_ai_ad = opts.generate_ad_image and ad_style == "ai"
             if opts.generate_ad_image or opts.generate_video or opts.generate_spec_card:
                 step("Product photo")
                 try:
                     photo = self.media.get_product_photo(job.product, tmp.path,
                                                          local_image=job.input.extra.get("image", ""),
-                                                         input_name=job.input.name, stop_event=stop)
+                                                         input_name=job.input.name, stop_event=stop,
+                                                         skip_ai=use_ai_ad)
                     if photo.source:
                         kept = out_dir / ("source" + Path(photo.source).suffix.lower())
                         kept.write_bytes(Path(photo.source).read_bytes())
@@ -105,9 +109,19 @@ class Pipeline:
                     job.errors.append(f"image: {exc}")
                     log.warning("Photo step failed for %s: %s (using the printed-bag mock-up)", job.name, exc)
             if opts.generate_ad_image:
+                scene = None
+                if use_ai_ad:
+                    step("AI ad image")
+                    use_mine = opts.ai_use_my_photo if opts.ai_use_my_photo is not None else bool(
+                        pcfg.get("ai_use_my_photo", True))
+                    scene = self.media.ai_scene(job.product, tmp.path, photo.source, photo.kind, use_mine)
+                    if scene is not None:
+                        scene.save(out_dir / "ai_scene.png")
+                    else:
+                        job.errors.append("AI ad image could not be made; used the built-in design")
                 step("Ad image")
                 job.ad_image = str(self.media.make_ad(job.product, photo.cutout, out_dir / "ad.png",
-                                                      photo=photo.photo))
+                                                      photo=photo.photo, ai_scene=scene))
                 notify(job)
 
             # 2b. Spec card + structure + product page --------------------------

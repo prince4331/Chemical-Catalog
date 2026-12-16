@@ -91,6 +91,11 @@ class Settings:
                 except json.JSONDecodeError as exc:
                     raise ValueError(f"settings file is not valid JSON: {self.path}: {exc}") from exc
             self.data = deep_merge(defaults, user)
+            # One-time switch to the new commercial ad look for settings saved before it existed.
+            if user and "ad_style" not in (user.get("product_photo") or {}):
+                if (user.get("brand") or {}).get("template") in (None, "product_hero", "product_studio",
+                                                                 "corporate_blue", "clean_white", "dark_premium"):
+                    self.data.setdefault("brand", {})["template"] = "commercial"
             return self.data
 
     def save(self) -> None:
