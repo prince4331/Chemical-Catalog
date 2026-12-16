@@ -39,6 +39,16 @@ STOP_WORDS = {"food", "grade", "cosmetic", "industrial", "pharma", "pharmaceutic
 # never use a photo that shows these (other companies' products / logos)
 BRAND_WORDS = {"coca", "cola", "coke", "pepsi", "sprite", "fanta", "nestle", "logo", "brand", "trademark",
                "starbucks", "redbull", "mcdonald"}
+# photos of these are never a product shot (archive scans, people, vehicles, places)
+OFF_TOPIC_WORDS = {"locomotive", "train", "railway", "railroad", "crew", "archives", "archive", "portrait",
+                   "people", "man", "woman", "men", "women", "girl", "boy", "child", "children", "car", "truck",
+                   "ship", "boat", "aircraft", "airplane", "street", "building", "church", "map", "soldier",
+                   "army", "war", "parade", "football", "wedding", "selfie", "dog", "cat", "horse"}
+# a one-word name (e.g. "Benzoate") is only trusted when the photo also looks like a product shot
+PRODUCT_CONTEXT_WORDS = {"powder", "crystal", "crystals", "granule", "granules", "chemical", "chemicals", "salt",
+                         "liquid", "bottle", "jar", "bag", "sack", "bowl", "spoon", "lab", "laboratory",
+                         "ingredient", "ingredients", "preservative", "additive", "sample", "flakes", "pellets",
+                         "solution", "food", "cosmetic", "industrial", "packaging", "container", "beaker", "flask"}
 
 
 @dataclass
@@ -73,6 +83,17 @@ class _Hit:
 
 def _words(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9]+", (text or "").lower())]
+
+
+def is_code(name: str) -> bool:
+    """CAS numbers, E-numbers (E211), INS / EC codes and other ids: they match archive catalogue numbers,
+    not photos of the product."""
+    n = name.strip()
+    if re.search(r"\d{2,}-\d{2}-\d", n):
+        return True
+    if re.fullmatch(r"(?i)(e|ins|ec|fema|cas|cid|un)?[\s-]?\d[\d\s.\-/a-z]*", n):
+        return True
+    return sum(c.isdigit() for c in n) >= 3 or not re.search(r"[a-zA-Z]{3,}", n)
 
 
 def key_words(query: str) -> list[str]:
@@ -131,7 +152,7 @@ class StockPhotoSearcher:
         name = re.sub(r"\(.*?\)", " ", product.product_name)
         add(name)
         for syn in product.synonyms[:4]:
-            if len(syn) <= 40 and not re.search(r"\d{2,}-\d{2}-\d", syn):  # skip CAS-like codes
+            if len(syn) <= 40 and not is_code(syn):  # skip CAS numbers, E-numbers and other codes
                 add(syn)
         if self.cfg.get("allow_generic", True):
             look = (product.appearance or "").lower()
@@ -182,7 +203,7 @@ class StockPhotoSearcher:
     def _openverse(self, query: str) -> list[_Hit]:
         licences = self.cfg.get("openverse_licenses") or "cc0,pdm"
         resp = self._get(OPENVERSE_URL, params={"q": query, "license": licences, "page_size": 20,
-                                                "mature": "false"})
+                                                "mature": "false", "category": "photograph"})
         if getattr(resp, "status_code", 200) != 200:
             raise RuntimeError(f"Openverse answered {getattr(resp, 'status_code', '?')}")
         allowed = {x.strip().lower() for x in licences.split(",")}
@@ -205,13 +226,18 @@ class StockPhotoSearcher:
     # ------------------------------------------------------------ choosing
     def relevant(self, hit: _Hit, query: str, generic: bool) -> bool:
         words = set(_words(hit.text))
-        if words & BRAND_WORDS:
+        if words & BRAND_WORDS or words & OFF_TOPIC_WORDS:
             return False
         need = key_words(query)
         if generic:  # "white powder in bowl": the photo must at least show a powder/liquid
             form = [w for w in ("powder", "liquid", "oil") if w in query.lower()]
             return not form or any(f in words or f + "s" in words for f in form)
-        return all(w in words or w + "s" in words or w.rstrip("s") in words for w in need)
+        if not need or any(any(c.isdigit() for c in w) for w in need):
+            return False                     # codes match catalogue numbers, not products
+        if not all(w in words or w + "s" in words or w.rstrip("s") in words for w in need):
+            return False
+        # one-word names ("Benzoate", "Borax") also need a hint that the photo shows a product
+        return len(need) > 1 or bool(words & PRODUCT_CONTEXT_WORDS)
 
     def score(self, hit: _Hit) -> float:
         min_w = int(self.cfg.get("min_width", 800))
@@ -247,9 +273,10 @@ class StockPhotoSearcher:
             log.debug("Skipping stock photo %s: %s", hit.url, exc)
             return None
 
-    def find(self, product: ProductData, dest_dir: Path,
-             stop_event: threading.Event | None = None) -> StockPhoto | None:
-        """The best free photo for the product, downloaded into dest_dir, or None."""
+    def find(self, product: ProductData, dest_dir: Path, stop_event: threading.Event | None = None,
+             accept: Callable[[Path], bool] | None = None) -> StockPhoto | None:
+        """The best free photo for the product, downloaded into dest_dir, or None.
+        ``accept(path)`` (the AI quality check) can refuse a downloaded photo; the next one is tried."""
         if not self.enabled:
             return None
         providers = self.active_providers()
@@ -271,6 +298,8 @@ class StockPhotoSearcher:
                 good.sort(key=self.score, reverse=True)
                 for i, hit in enumerate(good[:4]):
                     path = self.download(hit, dest_dir / f"stock_{provider}_{i}")
+                    if path and accept is not None and not accept(path):
+                        continue
                     if path:
                         log.info("Free stock photo for %s from %s (%s): %s", product.product_name,
                                  provider.title(), hit.licence, hit.page_url or hit.url)
@@ -296,4 +325,4 @@ class StockPhotoSearcher:
         return "\n".join(lines)
 
 
-__all__ = ["StockPhotoSearcher", "StockPhoto", "PROVIDERS", "key_words"]
+__all__ = ["StockPhotoSearcher", "StockPhoto", "PROVIDERS", "key_words", "is_code"]

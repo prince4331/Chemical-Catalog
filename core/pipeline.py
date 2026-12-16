@@ -20,6 +20,7 @@ from .publishers import FacebookPublisher, PublishLedger, WebsitePublisher
 from .spec_card import SpecCardMaker, apply_text_specs, description_html, product_page_html
 from .utils import CancelledError, TempWorkspace, cleanup_stale_temp, get_logger, slugify
 from .video_maker import VideoMaker
+from .vision_qa import VisionQA
 
 log = get_logger("pipeline")
 
@@ -29,14 +30,18 @@ class Pipeline:
 
     def __init__(self, settings: Settings, *, llm: LLMClient | None = None, media: MediaStudio | None = None,
                  video: VideoMaker | None = None, website: WebsitePublisher | None = None,
-                 facebook: FacebookPublisher | None = None, chem: ChemLookup | None = None):
+                 facebook: FacebookPublisher | None = None, chem: ChemLookup | None = None,
+                 qa: VisionQA | None = None):
         self.settings = settings
         eff = settings.effective()
         self.cfg = eff
         self.brand = eff["brand"]
         self.llm = llm or LLMClient(LLMConfig.from_settings(eff["ai"]))
+        self.qa = qa or VisionQA(eff.get("vision_qa", {}), eff.get("ai", {}))
         self.media = media or MediaStudio(self.brand, eff["image_search"], photo_cfg=eff.get("product_photo", {}),
-                                          stock_cfg=eff.get("stock_photos", {}))
+                                          stock_cfg=eff.get("stock_photos", {}), qa=self.qa)
+        if media is not None and qa is not None:
+            self.media.qa = qa
         self.chem = chem or ChemLookup(eff.get("chem_data", {}))
         self.spec = SpecCardMaker(self.brand, eff.get("spec_card", {}), self.chem)
         self.video = video or VideoMaker(self.brand, eff["video"])
@@ -112,6 +117,9 @@ class Pipeline:
                 except Exception as exc:
                     job.errors.append(f"image: {exc}")
                     log.warning("Photo step failed for %s: %s (using the printed-bag mock-up)", job.name, exc)
+            qa_report: dict = {}
+            if photo.qa_rejected:
+                qa_report["rejected_photos"] = photo.qa_rejected
             if opts.generate_ad_image:
                 scene = None
                 if use_ai_ad:
@@ -121,12 +129,41 @@ class Pipeline:
                     scene = self.media.ai_scene(job.product, tmp.path, photo.source, photo.kind, use_mine)
                     if scene is not None:
                         scene.save(out_dir / "ai_scene.png")
+                        v = self.media.qa.check_photo(job.product, scene)
+                        if not v.ok:
+                            qa_report["ai_scene"] = v.to_dict()
+                            job.errors.append(f"AI QA refused the AI ad image ({v.reason}); used the built-in design")
+                            scene = None
                     else:
                         job.errors.append("AI ad image could not be made; used the built-in design")
                 step("Ad image")
                 job.ad_image = str(self.media.make_ad(job.product, photo.cutout, out_dir / "ad.png",
                                                       photo=photo.photo, ai_scene=scene, photo_kind=photo.kind))
+                if self.media.qa.check_ads:
+                    step("AI quality check")
+                    v = self.media.qa.check_ad(job.product, job.ad_image)
+                    qa_report["ad"] = v.to_dict()
+                    own = photo.kind in ("input", "folder")
+                    if not v.ok and (scene is not None or (photo.source and not own)):
+                        # the picture is the likely problem: remake the ad with the printed-bag mock-up
+                        log.info("AI QA failed the ad for %s; remaking it without the found photo.", job.name)
+                        job.ad_image = str(self.media.make_ad(job.product, None, out_dir / "ad.png"))
+                        v = self.media.qa.check_ad(job.product, job.ad_image)
+                        qa_report["ad_remade"] = v.to_dict()
+                        if v.ok:  # don't use the refused photo in the video, spec card or page either
+                            for f in [job.source_image, str(out_dir / "cutout.png"),
+                                      str(out_dir / "photo_credit.json")]:
+                                if f and Path(f).is_file():
+                                    Path(f).unlink()
+                            job.source_image = ""
+                            photo = ProductPhoto(qa_rejected=photo.qa_rejected)
+                    if not v.ok:
+                        why = v.reason or "; ".join(v.problems) or "no reason given"
+                        job.errors.append(f"AI QA: the ad needs a look ({why})")
                 notify(job)
+            if qa_report:
+                (out_dir / "qa_report.json").write_text(json.dumps(qa_report, indent=2, ensure_ascii=False),
+                                                        encoding="utf-8")
 
             # 2b. Spec card + structure + product page --------------------------
             structure = None

@@ -83,6 +83,16 @@
     "min_width": 800,
     "timeout_seconds": 15
   },
+  "vision_qa": {
+    "enabled": false,
+    "check_photos": true,
+    "check_ads": true,
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+    "max_photo_checks": 6,
+    "timeout_seconds": 60
+  },
   "chem_data": {
     "enabled": true,
     "timeout_seconds": 15
