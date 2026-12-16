@@ -186,12 +186,24 @@ class PhotoGenerator:
                     return self.client.images.edit(image=fh, **kwargs)
             return self.client.images.generate(**kwargs)
 
+        def _size_rejected(msg: str) -> bool:
+            # Some image APIs enforce a minimum total pixel count (e.g. Seedream 4.5 needs
+            # >= 3,686,400 px). Detect that kind of error so we can retry with a bigger size.
+            low = msg.lower()
+            return "size" in low and ("pixel" in low or "at least" in low)
+
         try:
             resp = call()
         except Exception as exc:
+            msg = str(exc)
             # gpt-image-1 rejects response_format (it always returns base64)
-            if "response_format" in str(exc) and "response_format" in kwargs:
+            if "response_format" in msg and "response_format" in kwargs:
                 kwargs.pop("response_format")
+                resp = call()
+            elif _size_rejected(msg) and str(kwargs.get("size")) != "2048x2048":
+                log.warning("Image API rejected size %s (%s) – retrying with 2048x2048.",
+                            kwargs.get("size"), msg.splitlines()[0] if msg else msg)
+                kwargs["size"] = "2048x2048"
                 resp = call()
             else:
                 raise
