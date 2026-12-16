@@ -5,6 +5,7 @@ import threading
 
 import customtkinter as ctk
 
+from core.commercial import STYLE_LABELS
 from core.media_studio import AD_SIZES, AdComposer, load_templates
 from core.models import ProductData
 
@@ -62,11 +63,16 @@ class BrandTab:
         option_row(form, r, "Template", self.tpl_var, list(self.tpl_names)); r += 1
         self.vars["ad_size"] = ctk.StringVar(value=brand.get("ad_size", "1080x1080"))
         option_row(form, r, "Ad size", self.vars["ad_size"], list(AD_SIZES)); r += 1
+        self.layout_names = {v: k for k, v in STYLE_LABELS.items()}
+        self.layout_var = ctk.StringVar(value=STYLE_LABELS.get(brand.get("ad_layout", "auto"), STYLE_LABELS["auto"]))
+        option_row(form, r, "Commercial ad look", self.layout_var, list(self.layout_names)); r += 1
         self.vars["scene_image"] = ctk.StringVar(value=brand.get("scene_image", ""))
         file_row(form, r, "Studio background photo (optional)", self.vars["scene_image"],
                  [("Images", "*.png *.jpg *.jpeg *.webp")]); r += 1
-        ctk.CTkLabel(form, text=("Commercial Ad: your product on a lit podium in its own colour, with a headline, "
-                                 "3 selling points and an order button (free, no AI needed).\nProduct Photo: your "
+        ctk.CTkLabel(form, text=("Commercial Ad: big product name, selling points and an order button, in the "
+                                 "product's own colour (free, no AI needed). 'Auto' gives each product its own look "
+                                 "(podium, light or colour panel); a free stock photo is shown beside a colour "
+                                 "panel.\nProduct Photo: your "
                                  "real photo fills the ad.  Product Studio: product on a warehouse scene.\nFor an AI "
                                  "advert photo, pick 'AI image' on the Generator screen."),
                      anchor="w", justify="left", text_color="gray60", wraplength=520).grid(
@@ -86,6 +92,7 @@ class BrandTab:
     def collect(self) -> dict:
         data = {k: v.get().strip() for k, v in self.vars.items()}
         data["template"] = self.tpl_names.get(self.tpl_var.get(), "commercial")
+        data["ad_layout"] = self.layout_names.get(self.layout_var.get(), "auto")
         return data
 
     def save(self):

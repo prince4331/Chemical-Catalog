@@ -26,6 +26,8 @@ ENV_OVERRIDES = {
     "B2B_FB_PAGE_ID": ("facebook", "page_id"),
     "B2B_FB_PAGE_TOKEN": ("facebook", "page_access_token"),
     "B2B_PHOTO_AI_API_KEY": ("product_photo", "ai_api_key"),
+    "B2B_PEXELS_API_KEY": ("stock_photos", "pexels_api_key"),
+    "B2B_PIXABAY_API_KEY": ("stock_photos", "pixabay_api_key"),
 }
 
 
@@ -96,6 +98,19 @@ class Settings:
                 if (user.get("brand") or {}).get("template") in (None, "product_hero", "product_studio",
                                                                  "corporate_blue", "clean_white", "dark_premium"):
                     self.data.setdefault("brand", {})["template"] = "commercial"
+            # One-time: put the free stock photo libraries into the photo order, and stop asking the web
+            # search for "25kg bag" photos (that made every ad show the same kind of bag).
+            ph = self.data.setdefault("product_photo", {})
+            if user and not ph.get("stock_added"):
+                order = list(ph.get("order") or [])
+                if order and "stock" not in order:
+                    at = order.index("folder") + 1 if "folder" in order else 0
+                    order.insert(at, "stock")
+                    ph["order"] = order
+                ph["stock_added"] = True
+                im = self.data.setdefault("image_search", {})
+                if im.get("query_suffix") == "25kg bag product photo":
+                    im["query_suffix"] = "product"
             return self.data
 
     def save(self) -> None:

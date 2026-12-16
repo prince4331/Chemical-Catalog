@@ -33,27 +33,38 @@ DEFAULT_PHOTO_PROMPT = (
     "Soft natural daylight, realistic shadows, sharp focus on the package, photorealistic, 50mm lens."
 )
 
-# A full commercial advert photo (no text). The product stands on the RIGHT so the app can put the
-# headline, selling points and order button on the empty LEFT side.
+# A full commercial advert photo (no text). The app shows it beside a colour panel that holds the words, so
+# the product should sit in the middle of the frame with a little space around it.
+NO_BRANDS = ("Every object is plain and unbranded: no brand names, no famous products, no drink bottles or cans, "
+             "no text, no letters, no numbers, no logos, no labels with writing, no watermark, no signature.")
 DEFAULT_SCENE_PROMPT = (
-    "High-end commercial advertising photograph for {product_name} ({appearance}). Hero product: a {package} "
-    "standing on the right side of the frame on a glossy round display podium, with a small glass bowl of "
-    "the product in front of it{props_clause}. Background: rich {mood} colour studio backdrop with a soft "
-    "spotlight glow behind the product, gentle light rays and soft bokeh. Keep the left 45% of the image "
-    "clean, simple and uncluttered (only background) for advert text. Clean unbranded packaging with a blank "
-    "label: no text, no letters, no numbers, no logos, no watermark. Cinematic studio lighting, rim light, "
-    "crisp reflections, photorealistic, sharp focus, advertising photography."
+    "High-end commercial advertising photograph for {product_name} ({appearance}). Hero product: a clean "
+    "unbranded {package} with a blank label, standing in the centre of the frame on a glossy round display "
+    "podium, with a small glass bowl of the product in front of it{props_clause}. Background: rich {mood} "
+    "colour studio backdrop with a soft spotlight glow behind the product, gentle light rays and soft bokeh. "
+    "Leave a little empty space around the product; do not let anything touch the edges. " + NO_BRANDS + " "
+    "Cinematic studio lighting, rim light, crisp reflections, photorealistic, sharp focus, advertising photography."
 )
 
 # Puts the user's own product photo into the same kind of scene (images.edit).
 DEFAULT_EDIT_PROMPT = (
     "Turn this product photo into a high-end commercial advert photo. Keep the product exactly as it is "
-    "(same shape, same packaging, same label) and place it standing on the right side of the frame on a "
+    "(same shape, same packaging, same label) and place it standing in the centre of the frame on a "
     "glossy round display podium{props_clause}, with a small glass bowl of {product_name} ({appearance}) in "
     "front. Background: rich {mood} colour studio backdrop with a soft spotlight glow, gentle light rays "
-    "and bokeh. Keep the left 45% of the image clean (only background) for advert text. Do not add any new "
-    "text, logos or watermarks. Cinematic studio lighting, realistic shadows and reflections, photorealistic."
+    "and bokeh. Do not add any new text, brand names, famous products, logos or watermarks; any added objects "
+    "must be plain and unbranded. Cinematic studio lighting, realistic shadows and reflections, photorealistic."
 )
+
+# Props the AI suggested that would make the image AI draw someone else's product.
+BRANDED_PROPS = re.compile(r"\b(cola|coke|pepsi|sprite|fanta|7up|red ?bull|nestl|starbucks|mcdonald|brand|logo|"
+                           r"soda|soft drink|energy drink|can of|bottle of|bottled drink|beverage bottle)\b", re.I)
+
+
+def safe_props(props: list[str]) -> list[str]:
+    """Drops props that tend to come out as branded products (drink bottles, cans, famous names)."""
+    return [x for x in props if x and not BRANDED_PROPS.search(x)][:4]
+
 
 COLOUR_NAMES = [((245, 124, 0), "warm orange"), ((211, 47, 47), "deep red"), ((251, 192, 45), "golden yellow"),
                 ((56, 142, 60), "fresh green"), ((30, 136, 229), "fresh blue"), ((123, 31, 162), "royal purple"),
@@ -156,7 +167,7 @@ class PhotoGenerator:
         else:
             tpl = self.cfg.get("ai_prompt") or DEFAULT_PHOTO_PROMPT
         from .commercial import mood_colour
-        props = [x for x in product.ad_props if x][:4]
+        props = safe_props(product.ad_props)
         values = {"product_name": product.product_name, "package": package,
                   "appearance": product.appearance or "white crystalline powder",
                   "category": product.category,
@@ -237,4 +248,4 @@ def photo_slug(product: ProductData) -> str:
 
 
 __all__ = ["PhotoLibrary", "PhotoGenerator", "DEFAULT_PHOTO_PROMPT", "DEFAULT_SCENE_PROMPT",
-           "DEFAULT_EDIT_PROMPT", "PHOTO_EXTS", "colour_name"]
+           "DEFAULT_EDIT_PROMPT", "PHOTO_EXTS", "colour_name", "safe_props"]

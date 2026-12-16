@@ -124,7 +124,7 @@ Return ONLY one JSON object (no markdown, no commentary) with exactly these keys
   "appearance": string  // physical form, e.g. "White crystalline powder", "Colourless viscous liquid",
   "synonyms": [string]  // 2-5 common trade/market names, e.g. "Sour salt",
   "ad_headline": string  // 2-5 word punchy English ad headline, e.g. "Nature's Brightest Colour",
-  "ad_benefits": [string]  // exactly 3 short selling points, 2-4 words each, e.g. "Food grade", "Rich natural colour",
+  "ad_benefits": [string]  // exactly 3 short selling points, 2-4 words each (max 26 characters), e.g. "Food grade", "Rich natural colour",
   "ad_color": string  // hex colour matching the product's real colour or mood, e.g. "#F57C00" for beta carotene,
   "ad_props": [string]  // 2-4 objects to style a commercial photo of it, e.g. "fresh carrots", "orange juice glass",
   "website_full_description": string,
@@ -143,8 +143,10 @@ Rules:
   details below, then 5-8 relevant hashtags (e.g. #MitfordDhaka #ChemicalSupplier #Wholesale).
   It must be much shorter than the website description.
 - ad_headline / ad_benefits: honest, no prices or certifications you cannot know. ad_color: the product's own
-  colour (orange, red, green...); for white or colourless products pick a fresh colour that suits its use.
-  ad_props: real things linked to its use (fruit, cosmetics, bakery, leaves, lab glassware), no people.
+  colour (orange, red, green...); for white or colourless products pick a fresh, saturated colour that suits
+  its use (never grey, white, black or beige).
+  ad_props: plain, unbranded things linked to its use (fruit, leaves, bakery bread, plain glass jars, lab
+  glassware), no people, no drink bottles or cans, no brand names.
 - Contact details to use in the caption: {contact}
 """
     user = f"Product: {item.name}"

@@ -35,7 +35,8 @@ class Pipeline:
         self.cfg = eff
         self.brand = eff["brand"]
         self.llm = llm or LLMClient(LLMConfig.from_settings(eff["ai"]))
-        self.media = media or MediaStudio(self.brand, eff["image_search"], photo_cfg=eff.get("product_photo", {}))
+        self.media = media or MediaStudio(self.brand, eff["image_search"], photo_cfg=eff.get("product_photo", {}),
+                                          stock_cfg=eff.get("stock_photos", {}))
         self.chem = chem or ChemLookup(eff.get("chem_data", {}))
         self.spec = SpecCardMaker(self.brand, eff.get("spec_card", {}), self.chem)
         self.video = video or VideoMaker(self.brand, eff["video"])
@@ -103,6 +104,9 @@ class Pipeline:
                         job.source_image = str(kept)
                     if photo.cutout is not None:
                         photo.cutout.save(out_dir / "cutout.png")
+                    if photo.credit:
+                        (out_dir / "photo_credit.json").write_text(json.dumps(photo.credit, indent=2,
+                                                                              ensure_ascii=False), encoding="utf-8")
                 except CancelledError:
                     raise
                 except Exception as exc:
@@ -121,7 +125,7 @@ class Pipeline:
                         job.errors.append("AI ad image could not be made; used the built-in design")
                 step("Ad image")
                 job.ad_image = str(self.media.make_ad(job.product, photo.cutout, out_dir / "ad.png",
-                                                      photo=photo.photo, ai_scene=scene))
+                                                      photo=photo.photo, ai_scene=scene, photo_kind=photo.kind))
                 notify(job)
 
             # 2b. Spec card + structure + product page --------------------------
