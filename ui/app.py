@@ -69,6 +69,11 @@ class CatalogApp(ctk.CTk):
             return "Enter your AI API key in 'AI & Integrations' (or set B2B_AI_API_KEY)."
         if not ai.get("model"):
             return "Pick an AI model in 'AI & Integrations' (use 'Fetch models')."
+        if opts.generate_ad_image and opts.ad_style == "ai":
+            ph = self.settings.section("product_photo")
+            if not (ph.get("ai_model") and ph.get("ai_base_url") and ph.get("ai_api_key")):
+                return ("'AI image' needs an image model, base URL and key in AI & Integrations > Product photo AI, "
+                        "or pick 'Design (free)'.")
         if opts.generate_video and not find_binary("ffmpeg", self.settings.get("video", "ffmpeg_path", default="")):
             return "Video needs ffmpeg. Install it (see README) or untick 'Generate Promo Video'."
         if opts.post_facebook:

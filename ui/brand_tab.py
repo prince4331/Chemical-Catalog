@@ -56,7 +56,7 @@ class BrandTab:
         section_label(form, "Ad template", r); r += 1
         self.templates = load_templates()
         self.tpl_names = {v.get("label", k): k for k, v in self.templates.items()}
-        current_tpl = brand.get("template", "product_hero")
+        current_tpl = brand.get("template", "commercial")
         current_label = next((lbl for lbl, k in self.tpl_names.items() if k == current_tpl), list(self.tpl_names)[0])
         self.tpl_var = ctk.StringVar(value=current_label)
         option_row(form, r, "Template", self.tpl_var, list(self.tpl_names)); r += 1
@@ -65,9 +65,10 @@ class BrandTab:
         self.vars["scene_image"] = ctk.StringVar(value=brand.get("scene_image", ""))
         file_row(form, r, "Studio background photo (optional)", self.vars["scene_image"],
                  [("Images", "*.png *.jpg *.jpeg *.webp")]); r += 1
-        ctk.CTkLabel(form, text=("Product Photo: your real product photo fills the ad.  Product Studio: a cut-out or "
-                                 "a printed 25 kg bag mock-up on a warehouse scene.\nPut real photos in the product "
-                                 "photos folder (AI & Integrations tab) for the best result."),
+        ctk.CTkLabel(form, text=("Commercial Ad: your product on a lit podium in its own colour, with a headline, "
+                                 "3 selling points and an order button (free, no AI needed).\nProduct Photo: your "
+                                 "real photo fills the ad.  Product Studio: product on a warehouse scene.\nFor an AI "
+                                 "advert photo, pick 'AI image' on the Generator screen."),
                      anchor="w", justify="left", text_color="gray60", wraplength=520).grid(
             row=r, column=0, columnspan=3, sticky="w", padx=12, pady=(0, 6)); r += 1
 
@@ -84,7 +85,7 @@ class BrandTab:
 
     def collect(self) -> dict:
         data = {k: v.get().strip() for k, v in self.vars.items()}
-        data["template"] = self.tpl_names.get(self.tpl_var.get(), "product_hero")
+        data["template"] = self.tpl_names.get(self.tpl_var.get(), "commercial")
         return data
 
     def save(self):

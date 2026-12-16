@@ -30,7 +30,7 @@
     "whatsapp": "",
     "website": "",
     "address": "Mitford, Dhaka, Bangladesh",
-    "template": "product_hero",
+    "template": "commercial",
     "ad_size": "1080x1080",
     "font_path": "",
     "scene_image": ""
@@ -48,6 +48,8 @@
   },
   "product_photo": {
     "photos_folder": "",
+    "ad_style": "design",
+    "ai_use_my_photo": true,
     "order": [
       "folder",
       "ai",
@@ -60,7 +62,9 @@
     "ai_size": "1024x1024",
     "ai_prompt": "",
     "ai_timeout_seconds": 120,
-    "save_generated_to_folder": true
+    "save_generated_to_folder": true,
+    "ai_scene_prompt": "",
+    "ai_edit_prompt": ""
   },
   "chem_data": {
     "enabled": true,

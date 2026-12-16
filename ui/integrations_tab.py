@@ -81,6 +81,8 @@ class IntegrationsTab:
                    ["folder → ai → web", "folder → web → ai", "folder → web", "folder → ai", "folder"]); r += 1
 
         section_label(f, "Product photo AI (optional, paid per image)", r); r += 1
+        ctk.CTkLabel(f, text="These settings are also used when you pick 'AI image' for the ad on the Generator screen.",
+                     anchor="w", text_color="gray60").grid(row=r, column=1, sticky="w", padx=12, pady=(0, 3)); r += 1
         self.photo_ai_var = ctk.BooleanVar(value=ph.get("ai_generate", False))
         ctk.CTkCheckBox(f, text="Make a realistic product photo with AI when the folder has none",
                         variable=self.photo_ai_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1

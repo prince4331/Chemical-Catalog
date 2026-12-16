@@ -759,6 +759,9 @@ def draw_sample_dish(width: int, powder: tuple = (250, 250, 250)) -> Image.Image
 
 # ============================================================ templates
 BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
+    "commercial": {"label": "Commercial Ad (podium, headline, order button)", "layout": "commercial",
+                   "background": "gradient", "stage": "glow", "title_color": "text", "header_text": "text",
+                   "footer": "dark"},
     "product_hero": {"label": "Product Photo (full frame)", "layout": "hero", "background": "gradient",
                      "stage": "card", "title_color": "text", "header_text": "text", "footer": "dark"},
     "product_studio": {"label": "Product Studio (product on stage)", "layout": "studio", "background": "light",
@@ -1164,13 +1167,19 @@ class AdComposer:
 
     # ------------------------------------------------------------ main
     def compose(self, product: ProductData, product_img: Image.Image | None,
-                template: str = "product_hero", size: str | tuple = "1080x1080",
-                photo: Image.Image | None = None) -> Image.Image:
-        """``product_img`` is the background-free cut-out; ``photo`` the original product photo."""
+                template: str = "commercial", size: str | tuple = "1080x1080",
+                photo: Image.Image | None = None, ai_scene: Image.Image | None = None) -> Image.Image:
+        """``product_img`` is the background-free cut-out; ``photo`` the original product photo;
+        ``ai_scene`` an AI-made commercial photo (when given it fills the ad, whatever the template)."""
+        from .commercial import compose_ai_scene, compose_commercial
         templates = load_templates()
-        tpl = templates.get(template) or templates["product_hero"]
+        tpl = templates.get(template) or templates["commercial"]
         W, H = AD_SIZES.get(size, (1080, 1080)) if isinstance(size, str) else size
+        if ai_scene is not None:
+            return compose_ai_scene(self, product, ai_scene, (W, H), product_img)
         layout = tpl.get("layout", "classic")
+        if layout == "commercial":
+            return compose_commercial(self, product, product_img, (W, H))
         if layout == "hero":
             if photo is not None:
                 return self.compose_hero(product, photo, (W, H))
@@ -1335,7 +1344,7 @@ class MediaStudio:
         return out
 
     def get_product_photo(self, product: ProductData, work_dir: Path, local_image: str = "", input_name: str = "",
-                          stop_event: threading.Event | None = None) -> ProductPhoto:
+                          stop_event: threading.Event | None = None, skip_ai: bool = False) -> ProductPhoto:
         src: Path | None = None
         kind = ""
         if local_image:
@@ -1354,6 +1363,8 @@ class MediaStudio:
                 src = self.library.find(product.product_name, input_name)
                 kind = "folder"
             elif source == "ai":
+                if skip_ai:  # the AI ad scene is made later; don't pay for a second image
+                    continue
                 src = self._from_ai(product, work_dir)
                 kind = "ai"
             elif source == "web" and self.search_cfg.get("enabled", True):
@@ -1380,11 +1391,30 @@ class MediaStudio:
         res = self.get_product_photo(product, work_dir, local_image, stop_event=stop_event)
         return res.cutout, res.source
 
+    def ai_scene(self, product: ProductData, work_dir: Path, source: str = "", source_kind: str = "",
+                 use_my_photo: bool = True) -> Image.Image | None:
+        """An AI-made commercial photo for the ad, or None if it can't be made (the free design is used).
+        Only the user's own photo (CSV image or photos folder) is put into the scene: web photos carry
+        other sellers' labels."""
+        if not self.generator.configured:
+            log.warning("AI ad image is on, but Product photo AI has no model/base URL/key; using the design.")
+            return None
+        own = use_my_photo and source and source_kind in ("input", "folder", "ai")
+        try:
+            out = self.generator.generate(product, work_dir / "ai_ad_scene", mode="edit" if own else "scene",
+                                          source_image=Path(source) if own else None)
+            img = Image.open(out)
+            img.load()
+            return img.convert("RGB")
+        except Exception as exc:
+            log.warning("AI ad image failed for %s (%s); using the built-in design.", product.product_name, exc)
+            return None
+
     def make_ad(self, product: ProductData, cutout: Image.Image | None, out_path: Path,
                 template: str | None = None, size: str | None = None,
-                photo: Image.Image | None = None) -> Path:
-        img = self.composer.compose(product, cutout, template or self.brand.get("template", "product_hero"),
-                                    size or self.brand.get("ad_size", "1080x1080"), photo=photo)
+                photo: Image.Image | None = None, ai_scene: Image.Image | None = None) -> Path:
+        img = self.composer.compose(product, cutout, template or self.brand.get("template", "commercial"),
+                                    size or self.brand.get("ad_size", "1080x1080"), photo=photo, ai_scene=ai_scene)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() in (".jpg", ".jpeg"):
             img.convert("RGB").save(out_path, "JPEG", quality=92, optimize=True)

@@ -100,7 +100,7 @@ The ad is only as good as the product photo, so the app looks for one in this or
 
 1. **Your photos folder** (AI & Integrations → *Your product photos folder*). Name each photo after the product, e.g. `citric-acid-anhydrous.jpg`, `Caustic Soda Flakes.png`. Spaces, dashes, underscores and capitals don't matter, and `citric-acid.jpg` also matches "Citric Acid Anhydrous". A real photo of **your own** bag or drum, ideally with a scoop or dish of the material in front, gives the best result. A CSV `image` column still wins over everything.
 2. **AI product photo** (optional, **off by default, costs money per image**). Any OpenAI-compatible image API (e.g. `gpt-image-1`). The prompt asks for a realistic plain white unbranded bag or drum in a warehouse with a glass dish and scoop, and **no text, logos or certification marks**, so the app never invents a brand or a certificate you don't hold. With *Save AI photos into the photos folder* on, each product is paid for once and reused after that.
-3. **Web search** (DuckDuckGo). Web photos often show another company's brand, so check them before you publish.
+3. **Web search** (DuckDuckGo). Web photos often show another company's brand, label and phone number, so check them before you publish. Remove `web` from the order to use the printed bag with **your** label instead.
 
 A photo with a transparent background is treated as a cut-out and placed on the studio scene instead.
 
@@ -114,7 +114,8 @@ After the AI writes the description, the app adds a **Chemical Specifications** 
 
 ### 2. Brand & Templates
 Set your company name, tagline, badge text (default *"Wholesale & Bulk Available • Mitford, Dhaka"*), phone, WhatsApp, website, logo and colours. Templates:
-* **Product Photo (full frame)** (default): the product photo fills most of the ad, with the name, formula/CAS chips and badge on a panel below.
+* **Commercial Ad** (default, free): the product stands large on a lit round podium, in a background built from the product's own colour (orange for beta carotene, blue for white powders), with light rays, bokeh, a glass dish of the material and floating specks. On the left: a big headline, the product name, formula/CAS chips, **3 selling points** with check marks and an **Order on WhatsApp** button with your number. Portrait sizes put the headline on top and the selling points and button under the product. The headline, selling points and colour come from the AI (`ad_headline`, `ad_benefits`, `ad_color`); if the AI leaves them out, sensible ones are made from the grades and origin. Settings saved before this version switch to Commercial Ad once; pick another template any time.
+* **Product Photo (full frame)**: the product photo fills most of the ad, with the name, formula/CAS chips and badge on a panel below.
 * **Product Studio**: a cut-out of your product, or a printed bag mock-up with your label, standing on a warehouse scene with a shadow and a dish of the material. Add your own *Studio background photo* if you like.
 * The older *Corporate*, *Clean White*, *Dark Premium* and *Fresh Green* templates are still there.
 
@@ -125,6 +126,11 @@ Ad sizes: 1080×1080, 1080×1350, 1200×628, 1080×1920. Press **Preview** to se
   * **.txt**: one product per line, optional notes after `|` (see `assets/samples/products.txt`).
   * **.csv**: a `product_name` column, plus optional `notes`, `price`, `moq`, and `image` (a local photo to use instead of searching). Other columns are passed to the AI as extra facts (see `assets/samples/products.csv`).
 * Tick the outputs you want and press **▶ Start**. **■ Stop** halts after the current step.
+* **Ad image style**:
+  * **Design (free)**: the Commercial Ad design above, made on your computer with no AI image cost.
+  * **AI image (paid)**: an image model (set under AI & Integrations → *Product photo AI*) makes a full commercial advert photo: the product on a glossy podium, props that suit it (the AI suggests them, e.g. fresh carrots for beta carotene), a colour backdrop with spotlight and bokeh, and the left side kept empty. The app then adds your headline, selling points, order button and footer on top, so the text is always sharp and correct (image models misspell text). One image call per product. If it fails, the free design is used and the job notes it.
+  * **Put my own product photo into the AI scene**: when the product has your own photo (CSV `image` column or your photos folder), the AI places that exact product into the scene (image edit) instead of inventing a package. Web photos are never used for this, because they usually carry another seller's label and phone number. The AI image is saved as `ai_scene.png`.
+  * **Save these toggles as default** remembers the style too.
 * **Also make a spec card image** (off by default) makes `spec_card.png` (1600×1000 by default; 1080×1350 and 1080×1080 in settings) with the spec table and bond structure, plus `product_page.html`: an interactive page with the photo, the spec table, the structure, click-to-copy CAS, a PubChem link and fold-out sections.
 * The right panel shows the latest ad, spec card or product photo (switch at the top), the data and the captions. **Open product page** opens the HTML page. **Copy Facebook caption** puts the caption on the clipboard.
 
@@ -138,7 +144,7 @@ output/
 ├── publish_ledger.json             # what was already posted/uploaded
 └── 2026-12-15/citric-acid-monohydrate/
     ├── product.json  facebook_caption.txt  website_description.txt
-    ├── source.jpg  cutout.png  ad.png  promo.mp4
+    ├── source.jpg  cutout.png  ad.png  ai_scene.png (AI image style)  promo.mp4
     ├── structure.png  spec_card.png  product_page.html  website_description.html
 ```
 Re-running a product **updates** its Excel row (price/MOQ you typed are kept) and **skips** publishing if it was already posted. *Reset publish history* in the Queue tab clears that.
@@ -156,7 +162,7 @@ python main.py --cli products.csv --facebook                # asks before postin
 
 Every product gets this JSON:
 
-`product_name`, `category` (Industrial Chemical / Food Grade / Cosmetic / General Product), `chemical_formula` ("N/A" if none), `cas_number`, `grades_available`, `common_origins`, `standard_packaging`, `key_applications`, `website_full_description` (220–420 words, B2B product page) and `facebook_short_caption` (short Bengali + English post with bullets, call to action with your phone/WhatsApp, and hashtags).
+`product_name`, `category` (Industrial Chemical / Food Grade / Cosmetic / General Product), `chemical_formula` ("N/A" if none), `cas_number`, `grades_available`, `common_origins`, `standard_packaging`, `key_applications`, `website_full_description` (220–420 words, B2B product page) and `facebook_short_caption` (short Bengali + English post with bullets, call to action with your phone/WhatsApp, and hashtags). For the ad it also suggests `ad_headline` (2–5 words), `ad_benefits` (3 short selling points), `ad_color` (a hex colour matching the product) and `ad_props` (things to style an AI advert photo with).
 
 Safeguards:
 * The model is told never to guess a CAS number or formula. Every CAS number is also checked with its **check digit**, and an invalid one is replaced with "N/A".
@@ -216,6 +222,7 @@ Before any batch that publishes, the app asks for confirmation (setting `app.con
 
 ## Customising
 * **Templates**: add a JSON file to `assets/templates/` such as `{"base": "dark_premium", "label": "My Gold", "title_color": "accent"}`. Keys: `background` (`gradient`/`light`/`dark`), `stage` (`card`/`shadow`/`glow`), `title_color` (`text`/`primary`/`accent`), `header_text`, `header_band`, `footer` (`dark`/`primary`/`black`).
+* **AI image prompts**: `product_photo.ai_scene_prompt` (AI advert photo) and `product_photo.ai_edit_prompt` (your photo into a scene) in `config/settings.json` replace the built-in prompts. Placeholders: `{product_name}`, `{appearance}`, `{package}`, `{mood}` (colour name), `{props}`, `{props_clause}`, `{headline}`, `{category}`. Keep "left side empty" in the prompt so the text has room.
 * **Fonts**: drop `.ttf` files into `assets/fonts/` (a name containing "bold" is used for titles).
 * **Music**: put a royalty-free track in `assets/music/` and select it. Without one, a soft pad is generated.
 * **Voices**: any edge-tts voice, e.g. `bn-BD-NabanitaNeural` for Bengali narration (run `edge-tts --list-voices`).
