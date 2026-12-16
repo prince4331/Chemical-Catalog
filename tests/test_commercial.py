@@ -111,7 +111,7 @@ def test_old_settings_switch_to_commercial(tmp_path):
 def test_scene_and_edit_prompts(tmp_path, product_photo):
     gen = PhotoGenerator({"ai_model": "gpt-image-1", "ai_base_url": "u", "ai_api_key": "k"})
     scene = gen.build_prompt(beta(), "scene")
-    assert "fresh carrots" in scene and "left 45%" in scene and "warm orange" in scene and "no logos" in scene
+    assert "fresh carrots" in scene and "centre of the frame" in scene and "no watermark" in scene and "warm orange" in scene and "no logos" in scene
     edit = gen.build_prompt(beta(), "edit")
     assert "Keep the product exactly" in edit
     fake = FakeImages()

@@ -75,10 +75,39 @@ class IntegrationsTab:
                               "own bag or drum gives the best ad. The app looks here first."),
                      wraplength=620, justify="left", text_color="gray70").grid(row=r, column=1, columnspan=2,
                                                                                sticky="w", padx=12); r += 1
-        order = ph.get("order", ["folder", "ai", "web"])
+        order = ph.get("order", ["folder", "stock", "ai", "web"])
         self.photo_order_var = V(value=" → ".join(order))
         option_row(f, r, "Where to look, in order", self.photo_order_var,
-                   ["folder → ai → web", "folder → web → ai", "folder → web", "folder → ai", "folder"]); r += 1
+                   ["folder → stock → ai → web", "folder → stock → web", "folder → stock", "folder → stock → ai",
+                    "folder → ai → web", "folder → web", "folder"]); r += 1
+        ctk.CTkLabel(f, text=("stock = free copyright-free photo libraries (below). web = any photo on the internet: "
+                              "may be copyrighted or show another seller's bag."),
+                     wraplength=620, justify="left", text_color="gray60").grid(row=r, column=1, columnspan=2,
+                                                                               sticky="w", padx=12); r += 1
+
+        section_label(f, "Free stock photos (copyright-free, free for commercial use)", r); r += 1
+        sp = s.get("stock_photos", {})
+        self.stock_on_var = ctk.BooleanVar(value=sp.get("enabled", True))
+        ctk.CTkCheckBox(f, text="Look for a free photo in Pexels, Pixabay and Openverse",
+                        variable=self.stock_on_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        self.pexels_key_var = V(value=sp.get("pexels_api_key", ""))
+        entry_row(f, r, "Pexels API key (free)", self.pexels_key_var, show="•",
+                  placeholder="pexels.com/api  or env var B2B_PEXELS_API_KEY"); r += 1
+        self.pixabay_key_var = V(value=sp.get("pixabay_api_key", ""))
+        entry_row(f, r, "Pixabay API key (free)", self.pixabay_key_var, show="•",
+                  placeholder="pixabay.com/api/docs  or env var B2B_PIXABAY_API_KEY"); r += 1
+        self.openverse_var = ctk.BooleanVar(value=sp.get("openverse_enabled", True))
+        ctk.CTkCheckBox(f, text="Openverse (no key needed; only CC0 / public domain photos)",
+                        variable=self.openverse_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        self.stock_generic_var = ctk.BooleanVar(value=sp.get("allow_generic", True))
+        ctk.CTkCheckBox(f, text="If no photo of the exact product is found, use a look-alike (e.g. white powder in a bowl)",
+                        variable=self.stock_generic_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        ctk.CTkLabel(f, text=("Pexels and Pixabay photos are free for commercial use with no credit needed. The "
+                              "photographer and licence are saved in photo_credit.json next to each ad."),
+                     wraplength=620, justify="left", text_color="gray60").grid(row=r, column=1, columnspan=2,
+                                                                               sticky="w", padx=12); r += 1
+        ctk.CTkButton(f, text="Test photo libraries", width=160, fg_color="gray30", command=self.test_stock).grid(
+            row=r, column=1, sticky="w", padx=12, pady=4); r += 1
 
         section_label(f, "Product photo AI (optional, paid per image)", r); r += 1
         ctk.CTkLabel(f, text="These settings are also used when you pick 'AI image' for the ad on the Generator screen.",
@@ -289,6 +318,25 @@ class IntegrationsTab:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def collect_stock(self) -> dict:
+        return {"enabled": bool(self.stock_on_var.get()), "pexels_api_key": self.pexels_key_var.get().strip(),
+                "pixabay_api_key": self.pixabay_key_var.get().strip(),
+                "openverse_enabled": bool(self.openverse_var.get()), "allow_generic": bool(self.stock_generic_var.get())}
+
+    def test_stock(self):
+        from core.stock_photos import StockPhotoSearcher
+        cfg = {**self.app.settings.section("stock_photos"), **{k: v for k, v in self.collect_stock().items() if v != ""}}
+
+        def work():
+            try:
+                msg = StockPhotoSearcher(cfg).test()
+                self.app.after(0, lambda: messagebox.showinfo("Free stock photos", msg))
+            except Exception as exc:
+                err = str(exc)
+                self.app.after(0, lambda: messagebox.showerror("Free stock photos", err))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def fb_login(self):
         self.save(quiet=True)
         pub = FacebookPublisher(self.app.settings.section("facebook"))
@@ -329,6 +377,8 @@ class IntegrationsTab:
             st.set("ai", k, v)
         st.set("product_photo", "photos_folder", self.photos_folder_var.get().strip())
         st.set("product_photo", "order", [x.strip() for x in self.photo_order_var.get().split("→") if x.strip()])
+        for k, v in self.collect_stock().items():
+            st.set("stock_photos", k, v)
         st.set("product_photo", "ai_generate", bool(self.photo_ai_var.get()))
         st.set("product_photo", "ai_base_url", self.photo_base_var.get().strip())
         st.set("product_photo", "ai_api_key", self.photo_key_var.get().strip())

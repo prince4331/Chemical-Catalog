@@ -99,8 +99,14 @@ If PowerShell blocks the activate script, run `Set-ExecutionPolicy -Scope Curren
 The ad is only as good as the product photo, so the app looks for one in this order (change it under *Where to look, in order*):
 
 1. **Your photos folder** (AI & Integrations → *Your product photos folder*). Name each photo after the product, e.g. `citric-acid-anhydrous.jpg`, `Caustic Soda Flakes.png`. Spaces, dashes, underscores and capitals don't matter, and `citric-acid.jpg` also matches "Citric Acid Anhydrous". A real photo of **your own** bag or drum, ideally with a scoop or dish of the material in front, gives the best result. A CSV `image` column still wins over everything.
-2. **AI product photo** (optional, **off by default, costs money per image**). Any OpenAI-compatible image API (e.g. `gpt-image-1`). The prompt asks for a realistic plain white unbranded bag or drum in a warehouse with a glass dish and scoop, and **no text, logos or certification marks**, so the app never invents a brand or a certificate you don't hold. With *Save AI photos into the photos folder* on, each product is paid for once and reused after that.
-3. **Web search** (DuckDuckGo). Web photos often show another company's brand, label and phone number, so check them before you publish. Remove `web` from the order to use the printed bag with **your** label instead.
+2. **Free stock photos** (copyright-free, free for commercial use). The app searches free photo libraries by the product's name and its other names (e.g. "Sodium Bicarbonate", then "Baking soda"):
+   * **Openverse**: works with no key. Only CC0 and Public Domain photos are used.
+   * **Pexels**: get a free API key at https://www.pexels.com/api/ and paste it under AI & Integrations → *Free stock photos*. Free for commercial use, no credit needed.
+   * **Pixabay**: get a free API key at https://pixabay.com/api/docs/. Free for commercial use, no credit needed.
+
+   A photo is used only when its description mentions the product (photos that mention a brand such as Coca-Cola are skipped). If no photo of the exact product is found, a look-alike such as "white powder in a bowl" is used (turn this off with the *look-alike* tick box). The photographer, licence and page link are saved in `photo_credit.json` next to the ad. A stock photo is shown whole, beside a colour panel with the words, so nothing covers it. **Test photo libraries** checks your keys.
+3. **AI product photo** (optional, **off by default, costs money per image**). Any OpenAI-compatible image API (e.g. `gpt-image-1`). The prompt asks for a realistic plain white unbranded bag or drum in a warehouse with a glass dish and scoop, and **no text, logos or certification marks**, so the app never invents a brand or a certificate you don't hold. With *Save AI photos into the photos folder* on, each product is paid for once and reused after that.
+4. **Web search** (DuckDuckGo). Last, because web photos may be copyrighted. Web photos often show another company's brand, label and phone number, so check them before you publish. Remove `web` from the order to use the printed bag with **your** label instead.
 
 A photo with a transparent background is treated as a cut-out and placed on the studio scene instead.
 
@@ -114,7 +120,13 @@ After the AI writes the description, the app adds a **Chemical Specifications** 
 
 ### 2. Brand & Templates
 Set your company name, tagline, badge text (default *"Wholesale & Bulk Available • Mitford, Dhaka"*), phone, WhatsApp, website, logo and colours. Templates:
-* **Commercial Ad** (default, free): the product stands large on a lit round podium, in a background built from the product's own colour (orange for beta carotene, blue for white powders), with light rays, bokeh, a glass dish of the material and floating specks. On the left: a big headline, the product name, formula/CAS chips, **3 selling points** with check marks and an **Order on WhatsApp** button with your number. Portrait sizes put the headline on top and the selling points and button under the product. The headline, selling points and colour come from the AI (`ad_headline`, `ad_benefits`, `ad_color`); if the AI leaves them out, sensible ones are made from the grades and origin. Settings saved before this version switch to Commercial Ad once; pick another template any time.
+* **Commercial Ad** (default, free): the **product name is the biggest text**, in a colour box, with the AI's headline smaller under it, formula/CAS chips, **3 selling points** with check marks (long ones wrap, they are never cut off) and an **Order on WhatsApp** button with your number. Each ad is built around the product's own colour; white and grey products get a fresh colour for their category (green, teal, orange... for food; pink, purple... for cosmetics), never dull grey. *Commercial ad look* picks the layout:
+  * **Auto** (default): each product gets its own look, always the same for the same product, so a page of posts doesn't repeat.
+  * **Podium spotlight**: the product on a lit round podium on a dark colour background with light rays and bokeh.
+  * **Light and fresh**: a bright background with the product on a big colour disc.
+  * **Colour panel**: a solid colour panel with the words, and the product on a colour disc beside it.
+
+  With no photo, the app draws your own package with your label, matching the product: a white woven sack or brown paper bag, a drum, a jar for cosmetic ingredients sold in jars, or a bottle for liquids. A free stock photo (or an AI image) is shown whole beside the colour panel, or above it in square ads. Portrait sizes put the name on top and the selling points and button under the product. The headline, selling points and colour come from the AI (`ad_headline`, `ad_benefits`, `ad_color`); if the AI leaves them out, sensible ones are made from the grades and origin. Settings saved before this version switch to Commercial Ad once; pick another template any time.
 * **Product Photo (full frame)**: the product photo fills most of the ad, with the name, formula/CAS chips and badge on a panel below.
 * **Product Studio**: a cut-out of your product, or a printed bag mock-up with your label, standing on a warehouse scene with a shadow and a dish of the material. Add your own *Studio background photo* if you like.
 * The older *Corporate*, *Clean White*, *Dark Premium* and *Fresh Green* templates are still there.
@@ -128,7 +140,7 @@ Ad sizes: 1080×1080, 1080×1350, 1200×628, 1080×1920. Press **Preview** to se
 * Tick the outputs you want and press **▶ Start**. **■ Stop** halts after the current step.
 * **Ad image style**:
   * **Design (free)**: the Commercial Ad design above, made on your computer with no AI image cost.
-  * **AI image (paid)**: an image model (set under AI & Integrations → *Product photo AI*) makes a full commercial advert photo: the product on a glossy podium, props that suit it (the AI suggests them, e.g. fresh carrots for beta carotene), a colour backdrop with spotlight and bokeh, and the left side kept empty. The app then adds your headline, selling points, order button and footer on top, so the text is always sharp and correct (image models misspell text). One image call per product. If it fails, the free design is used and the job notes it.
+  * **AI image (paid)**: an image model (set under AI & Integrations → *Product photo AI*) makes a full commercial advert photo: the product in the centre on a glossy podium, plain unbranded props that suit it (the AI suggests them, e.g. fresh carrots for beta carotene), a colour backdrop with spotlight and bokeh. The prompt forbids brand names, famous products, drink bottles and cans, text, logos and watermarks, and props such as "soda bottle" are dropped before the prompt is sent. The app shows the AI photo beside its own colour panel, so your words never cover the product, and trims a thin border off the photo, which removes most small corner marks. The text is always sharp and correct (image models misspell text). One image call per product. If it fails, the free design is used and the job notes it.
   * **Put my own product photo into the AI scene**: when the product has your own photo (CSV `image` column or your photos folder), the AI places that exact product into the scene (image edit) instead of inventing a package. Web photos are never used for this, because they usually carry another seller's label and phone number. The AI image is saved as `ai_scene.png`.
   * **Save these toggles as default** remembers the style too.
 * **Also make a spec card image** (off by default) makes `spec_card.png` (1600×1000 by default; 1080×1350 and 1080×1080 in settings) with the spec table and bond structure, plus `product_page.html`: an interactive page with the photo, the spec table, the structure, click-to-copy CAS, a PubChem link and fold-out sections.
@@ -144,7 +156,7 @@ output/
 ├── publish_ledger.json             # what was already posted/uploaded
 └── 2026-12-15/citric-acid-monohydrate/
     ├── product.json  facebook_caption.txt  website_description.txt
-    ├── source.jpg  cutout.png  ad.png  ai_scene.png (AI image style)  promo.mp4
+    ├── source.jpg  cutout.png  ad.png  ai_scene.png (AI image style)  photo_credit.json (stock photo)  promo.mp4
     ├── structure.png  spec_card.png  product_page.html  website_description.html
 ```
 Re-running a product **updates** its Excel row (price/MOQ you typed are kept) and **skips** publishing if it was already posted. *Reset publish history* in the Queue tab clears that.
@@ -215,6 +227,7 @@ Before any batch that publishes, the app asks for confirmation (setting `app.con
 | `B2B_WEBSITE_USERNAME`, `B2B_WEBSITE_PASSWORD` | website browser login |
 | `B2B_FB_PAGE_ID`, `B2B_FB_PAGE_TOKEN` | Facebook Graph API |
 | `B2B_PHOTO_AI_API_KEY` | product photo AI |
+| `B2B_PEXELS_API_KEY`, `B2B_PIXABAY_API_KEY` | free stock photo libraries |
 
 `config/settings.json` is listed in `.gitignore`.
 
@@ -222,7 +235,7 @@ Before any batch that publishes, the app asks for confirmation (setting `app.con
 
 ## Customising
 * **Templates**: add a JSON file to `assets/templates/` such as `{"base": "dark_premium", "label": "My Gold", "title_color": "accent"}`. Keys: `background` (`gradient`/`light`/`dark`), `stage` (`card`/`shadow`/`glow`), `title_color` (`text`/`primary`/`accent`), `header_text`, `header_band`, `footer` (`dark`/`primary`/`black`).
-* **AI image prompts**: `product_photo.ai_scene_prompt` (AI advert photo) and `product_photo.ai_edit_prompt` (your photo into a scene) in `config/settings.json` replace the built-in prompts. Placeholders: `{product_name}`, `{appearance}`, `{package}`, `{mood}` (colour name), `{props}`, `{props_clause}`, `{headline}`, `{category}`. Keep "left side empty" in the prompt so the text has room.
+* **AI image prompts**: `product_photo.ai_scene_prompt` (AI advert photo) and `product_photo.ai_edit_prompt` (your photo into a scene) in `config/settings.json` replace the built-in prompts. Placeholders: `{product_name}`, `{appearance}`, `{package}`, `{mood}` (colour name), `{props}`, `{props_clause}`, `{headline}`, `{category}`. Keep the product in the centre and keep "no text, logos, brand names or watermark" in the prompt.
 * **Fonts**: drop `.ttf` files into `assets/fonts/` (a name containing "bold" is used for titles).
 * **Music**: put a royalty-free track in `assets/music/` and select it. Without one, a soft pad is generated.
 * **Voices**: any edge-tts voice, e.g. `bn-BD-NabanitaNeural` for Bengali narration (run `edge-tts --list-voices`).

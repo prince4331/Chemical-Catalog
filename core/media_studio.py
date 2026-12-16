@@ -537,19 +537,26 @@ def _mul(ch: Image.Image, m: Image.Image) -> Image.Image:
 
 def draw_package_mockup(product: ProductData, brand: dict, fonts: "FontManager", height: int = 1100,
                         primary: tuple = (11, 61, 145), secondary: tuple = (30, 136, 229),
-                        logo: Image.Image | None = None) -> Image.Image:
-    """A realistic-looking printed sack (or drum) with the brand's own label, used when no photo exists."""
-    pack = " ".join(product.standard_packaging).lower()
-    is_drum = ("drum" in pack or "liquid" in (product.appearance or "").lower()) and "bag" not in pack
-    if is_drum:
+                        logo: Image.Image | None = None, variant: int = 0) -> Image.Image:
+    """A printed sack, paper bag, drum, jar or bottle with the brand's own label, used when no photo exists.
+    The package follows the product's packaging (bag / drum / jar / bottle); ``variant`` picks between a
+    white woven sack and a brown paper bag so different products don't all look the same."""
+    shape = package_shape(product)
+    if shape == "drum":
         return _drum_mockup(product, brand, fonts, height, primary, secondary, logo)
+    if shape == "jar":
+        return _jar_mockup(product, brand, fonts, height, primary, secondary, logo)
+    if shape == "bottle":
+        return _bottle_mockup(product, brand, fonts, height, primary, secondary, logo)
+    body = (214, 182, 138) if (variant % 3 == 1 and product.category in ("Food Chemical", "Agricultural Chemical",
+                                                                           "General Product")) else (244, 244, 240)
     H = height
     W = int(H * 0.66)
     gus = int(W * 0.14)              # side gusset width
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     top = int(H * 0.05)
-    base = (244, 244, 240, 255)
+    base = body + (255,)
     import math
     bulge = W * 0.022
     pts: list[tuple[float, float]] = []
@@ -575,15 +582,15 @@ def draw_package_mockup(product: ProductData, brand: dict, fonts: "FontManager",
     d.polygon(pts, fill=base)
     # folded gusset corners at the top
     d.polygon([(W * 0.09, top), (W * 0.03 + bulge, top + shoulder * 1.1), (gus, top + shoulder * 0.9)],
-              fill=(214, 214, 207, 255))
+              fill=shade(body, 0.88) + (255,))
     d.polygon([(W * 0.91, top), (W * 0.97 - bulge, top + shoulder * 1.1), (W * 0.86, top + shoulder * 0.7)],
-              fill=(226, 226, 220, 255))
+              fill=shade(body, 0.93) + (255,))
     # crimped, stitched top seam
     seam_h = int(H * 0.045)
     d.rounded_rectangle((int(W * 0.07), top - int(seam_h * 0.55), int(W * 0.93), top + int(seam_h * 0.45)),
-                        radius=6, fill=(234, 234, 228, 255))
+                        radius=6, fill=shade(body, 0.96) + (255,))
     for x in range(int(W * 0.09), int(W * 0.9), 14):
-        d.line((x, top, x + 7, top), fill=(190, 190, 182, 255), width=2)
+        d.line((x, top, x + 7, top), fill=shade(body, 0.78) + (255,), width=2)
     # woven texture
     tex = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     td = ImageDraw.Draw(tex)
@@ -607,7 +614,7 @@ def draw_package_mockup(product: ProductData, brand: dict, fonts: "FontManager",
     folds = folds.filter(ImageFilter.GaussianBlur(max(6, W // 30)))
     img = Image.alpha_composite(img, Image.composite(folds, Image.new("RGBA", (W, H)), img.getchannel("A")))
     d = ImageDraw.Draw(img)
-    d.line((gus, top + int(H * 0.025), gus + 3, int(H * 0.95)), fill=(205, 205, 198, 255), width=3)
+    d.line((gus, top + int(H * 0.025), gus + 3, int(H * 0.95)), fill=shade(body, 0.84) + (255,), width=3)
     # vertical text on the gusset
     side_txt = f"{product.product_name.upper()}  •  {_net_weight(product)}"
     sf = fonts.get(max(12, int(gus * 0.42)))
@@ -621,6 +628,78 @@ def draw_package_mockup(product: ProductData, brand: dict, fonts: "FontManager",
     # printed front label
     label = _print_label(product, brand, fonts, (W - gus - int(W * 0.08), int(H * 0.82)), primary, secondary, logo)
     img.alpha_composite(label, (gus + int(W * 0.05), int(H * 0.11)))
+    return img
+
+
+def package_shape(product: ProductData) -> str:
+    """bag | drum | jar | bottle, from the product's packaging and look."""
+    pack = " ".join(product.standard_packaging).lower()
+    look = (product.appearance or "").lower()
+    liquid = any(w in look for w in ("liquid", "oil", "solution", "syrup")) and "powder" not in look
+    big = re.search(r"\b(2[0-9]|[3-9][0-9]|[1-9][0-9]{2,})\s*(kg|l|ltr|litre|liter)\b", pack)
+    if any(w in pack for w in ("bottle", "jerrican", "jerry can", "ml")) or (liquid and not big and "drum" not in pack):
+        return "bottle"
+    if "drum" in pack and "bag" not in pack or (liquid and "bag" not in pack):
+        return "drum"
+    if any(w in pack for w in ("jar", "tub", "pail", "bucket", "container")) or (
+            product.category == "Cosmetic Chemical" and pack and not big and "bag" not in pack):
+        return "jar"
+    return "bag"
+
+
+def _jar_mockup(product, brand, fonts, height, primary, secondary, logo) -> Image.Image:
+    """A wide plastic tub with a coloured screw lid and a wrap-around label."""
+    H = height
+    W = int(H * 0.82)
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    lid_h, eh = int(H * 0.2), int(H * 0.09)
+    body_top = lid_h - eh // 2
+    d.rounded_rectangle((int(W * 0.02), body_top, int(W * 0.98), H - eh // 2), radius=int(W * 0.05),
+                        fill=(248, 248, 246, 255))
+    d.ellipse((int(W * 0.02), H - eh, int(W * 0.98), H - 1), fill=(240, 240, 238, 255))
+    lid = shade(primary, 1.05)
+    d.rounded_rectangle((0, eh // 2, W, lid_h), radius=int(W * 0.04), fill=lid + (255,))
+    for x in range(int(W * 0.03), W - int(W * 0.03), max(6, W // 60)):
+        d.line((x, eh, x, lid_h - 6), fill=shade(lid, 0.82) + (255,), width=2)
+    d.ellipse((0, 0, W, eh), fill=shade(lid, 1.25) + (255,))
+    img = _apply_shading(img, _shading_map(W, H, [(0, 0.62), (0.28, 1.0), (0.42, 1.1), (0.78, 0.9), (1, 0.62)]))
+    lw, lh = int(W * 0.76), int(H * 0.62)
+    band = Image.new("RGBA", (W, lh + int(H * 0.04)), (0, 0, 0, 0))
+    ImageDraw.Draw(band).rectangle((int(W * 0.04), 0, int(W * 0.96), band.height), fill=secondary[:3] + (40,))
+    img.alpha_composite(band, (0, lid_h + int(H * 0.04)))
+    label = _print_label(product, brand, fonts, (lw, lh), primary, secondary, logo)
+    img.alpha_composite(label, ((W - lw) // 2, lid_h + int(H * 0.06)))
+    return img
+
+
+def _bottle_mockup(product, brand, fonts, height, primary, secondary, logo) -> Image.Image:
+    """A plastic bottle / jerrican shape for liquids."""
+    H = height
+    W = int(H * 0.5)
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    cap_w, cap_h = int(W * 0.34), int(H * 0.09)
+    neck_h = int(H * 0.05)
+    shoulder = int(H * 0.12)
+    top = cap_h + neck_h
+    body = (246, 247, 248)
+    d.rounded_rectangle(((W - cap_w) // 2, 0, (W + cap_w) // 2, cap_h), radius=int(cap_w * 0.12),
+                        fill=shade(primary, 1.05) + (255,))
+    for x in range((W - cap_w) // 2 + 6, (W + cap_w) // 2 - 4, max(5, cap_w // 14)):
+        d.line((x, 4, x, cap_h - 4), fill=shade(primary, 0.8) + (255,), width=2)
+    nw = int(cap_w * 0.86)
+    d.rectangle(((W - nw) // 2, cap_h - 2, (W + nw) // 2, top + 4), fill=shade(body, 0.95) + (255,))
+    d.polygon([((W - nw) // 2, top), ((W + nw) // 2, top), (W, top + shoulder), (0, top + shoulder)],
+              fill=body + (255,))
+    d.rounded_rectangle((0, top + shoulder - 4, W, H - 2), radius=int(W * 0.08), fill=body + (255,))
+    img = _apply_shading(img, _shading_map(W, H, [(0, 0.6), (0.25, 1.0), (0.4, 1.12), (0.8, 0.88), (1, 0.6)]))
+    lw, lh = int(W * 0.84), int(H * 0.56)
+    label = _print_label(product, brand, fonts, (lw, lh), primary, secondary, logo)
+    plate = Image.new("RGBA", (W, lh + int(H * 0.05)), (0, 0, 0, 0))
+    ImageDraw.Draw(plate).rectangle((0, 0, W, plate.height), fill=secondary[:3] + (55,))
+    img.alpha_composite(plate, (0, top + shoulder + int(H * 0.04)))
+    img.alpha_composite(label, ((W - lw) // 2, top + shoulder + int(H * 0.065)))
     return img
 
 
@@ -759,7 +838,7 @@ def draw_sample_dish(width: int, powder: tuple = (250, 250, 250)) -> Image.Image
 
 # ============================================================ templates
 BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
-    "commercial": {"label": "Commercial Ad (podium, headline, order button)", "layout": "commercial",
+    "commercial": {"label": "Commercial Ad (big name, selling points, order button)", "layout": "commercial",
                    "background": "gradient", "stage": "glow", "title_color": "text", "header_text": "text",
                    "footer": "dark"},
     "product_hero": {"label": "Product Photo (full frame)", "layout": "hero", "background": "gradient",
@@ -1168,10 +1247,12 @@ class AdComposer:
     # ------------------------------------------------------------ main
     def compose(self, product: ProductData, product_img: Image.Image | None,
                 template: str = "commercial", size: str | tuple = "1080x1080",
-                photo: Image.Image | None = None, ai_scene: Image.Image | None = None) -> Image.Image:
+                photo: Image.Image | None = None, ai_scene: Image.Image | None = None,
+                photo_kind: str = "") -> Image.Image:
         """``product_img`` is the background-free cut-out; ``photo`` the original product photo;
-        ``ai_scene`` an AI-made commercial photo (when given it fills the ad, whatever the template)."""
-        from .commercial import compose_ai_scene, compose_commercial
+        ``ai_scene`` an AI-made commercial photo (when given it fills the ad, whatever the template).
+        A free stock photo (``photo_kind`` "stock") is shown as a whole photo beside a colour panel."""
+        from .commercial import compose_ai_scene, compose_commercial, compose_photo
         templates = load_templates()
         tpl = templates.get(template) or templates["commercial"]
         W, H = AD_SIZES.get(size, (1080, 1080)) if isinstance(size, str) else size
@@ -1179,6 +1260,8 @@ class AdComposer:
             return compose_ai_scene(self, product, ai_scene, (W, H), product_img)
         layout = tpl.get("layout", "classic")
         if layout == "commercial":
+            if photo is not None and photo_kind == "stock":
+                return compose_photo(self, product, photo, (W, H), product_img)
             return compose_commercial(self, product, product_img, (W, H))
         if layout == "hero":
             if photo is not None:
@@ -1306,7 +1389,8 @@ class ProductPhoto:
     photo: Image.Image | None = None     # original photo (RGB), used full-frame by the hero layout
     cutout: Image.Image | None = None    # background removed (RGBA), used by studio layouts and video
     source: str = ""                     # file path of the photo
-    kind: str = ""                       # input | folder | ai | web | "" (none -> printed mock-up)
+    kind: str = ""                       # input | folder | stock | ai | web | "" (none -> printed mock-up)
+    credit: dict | None = None           # stock photos: provider, photographer, licence, page link
 
 
 class MediaStudio:
@@ -1314,8 +1398,9 @@ class MediaStudio:
 
     def __init__(self, brand: dict, search_cfg: dict, searcher: ImageSearcher | None = None,
                  remover: BackgroundRemover | None = None, photo_cfg: dict | None = None,
-                 library=None, generator=None):
+                 library=None, generator=None, stock_cfg: dict | None = None, stock=None):
         from .product_photos import PhotoGenerator, PhotoLibrary
+        from .stock_photos import StockPhotoSearcher
         self.brand = brand
         self.search_cfg = search_cfg
         self.photo_cfg = photo_cfg or {}
@@ -1323,6 +1408,7 @@ class MediaStudio:
         self.remover = remover or BackgroundRemover(enabled=bool(search_cfg.get("remove_background", True)))
         self.library = library or PhotoLibrary(self.photo_cfg.get("photos_folder", ""))
         self.generator = generator or PhotoGenerator(self.photo_cfg)
+        self.stock = stock or StockPhotoSearcher(stock_cfg if stock_cfg is not None else {"enabled": False})
         self.composer = AdComposer(brand)
 
     def _from_ai(self, product: ProductData, work_dir: Path) -> Path | None:
@@ -1347,13 +1433,14 @@ class MediaStudio:
                           stop_event: threading.Event | None = None, skip_ai: bool = False) -> ProductPhoto:
         src: Path | None = None
         kind = ""
+        credit: dict | None = None
         if local_image:
             p = resolve_path(local_image)
             if p and p.is_file():
                 src, kind = p, "input"
             else:
                 log.warning("Image file from input not found: %s", local_image)
-        order = self.photo_cfg.get("order") or ["folder", "ai", "web"]
+        order = self.photo_cfg.get("order") or ["folder", "stock", "ai", "web"]
         for source in order:
             if src is not None:
                 break
@@ -1362,6 +1449,10 @@ class MediaStudio:
             if source in ("folder", "local"):
                 src = self.library.find(product.product_name, input_name)
                 kind = "folder"
+            elif source == "stock":
+                found = self.stock.find(product, work_dir, stop_event=stop_event)
+                if found:
+                    src, kind, credit = Path(found.path), "stock", found.credit()
             elif source == "ai":
                 if skip_ai:  # the AI ad scene is made later; don't pay for a second image
                     continue
@@ -1383,7 +1474,7 @@ class MediaStudio:
         else:
             photo = rgba.convert("RGB")
         log.info("Product photo for %s: %s (%s)", product.product_name, Path(src).name, kind)
-        return ProductPhoto(photo=photo, cutout=cutout, source=str(src), kind=kind)
+        return ProductPhoto(photo=photo, cutout=cutout, source=str(src), kind=kind, credit=credit)
 
     def get_product_cutout(self, product: ProductData, work_dir: Path, local_image: str = "",
                            stop_event: threading.Event | None = None) -> tuple[Image.Image | None, str]:
@@ -1412,9 +1503,11 @@ class MediaStudio:
 
     def make_ad(self, product: ProductData, cutout: Image.Image | None, out_path: Path,
                 template: str | None = None, size: str | None = None,
-                photo: Image.Image | None = None, ai_scene: Image.Image | None = None) -> Path:
+                photo: Image.Image | None = None, ai_scene: Image.Image | None = None,
+                photo_kind: str = "") -> Path:
         img = self.composer.compose(product, cutout, template or self.brand.get("template", "commercial"),
-                                    size or self.brand.get("ad_size", "1080x1080"), photo=photo, ai_scene=ai_scene)
+                                    size or self.brand.get("ad_size", "1080x1080"), photo=photo, ai_scene=ai_scene,
+                                    photo_kind=photo_kind)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() in (".jpg", ".jpeg"):
             img.convert("RGB").save(out_path, "JPEG", quality=92, optimize=True)
