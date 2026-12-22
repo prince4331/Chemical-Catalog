@@ -19,7 +19,7 @@ LIST_FIELDS = {"grades_available", "common_origins", "standard_packaging", "key_
                "ad_benefits", "ad_props"}
 OPTIONAL_STR_FIELDS = ["appearance", "iupac_name", "molecular_weight", "smiles", "pubchem_cid",
                        "chebi_id", "hmdb_id", "e_number", "data_source", "chemical_specs_text",
-                       "description_body", "caption_body", "ad_headline", "ad_color"]
+                       "description_body", "caption_body", "ad_headline", "ad_color", "photo_subject"]
 
 
 def normalize_category(value: str | None) -> str:
@@ -70,6 +70,7 @@ class ProductData:
     ad_color: str = ""
     ad_benefits: list[str] = field(default_factory=list)
     ad_props: list[str] = field(default_factory=list)
+    photo_subject: str = ""      # what an ad photo should show besides the product, e.g. "fresh mangoes"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], fallback_name: str = "") -> "ProductData":
@@ -149,6 +150,8 @@ class JobOptions:
     ad_style: str = ""
     # With "ai": put the real product photo into the AI scene (None = use settings).
     ai_use_my_photo: bool | None = None
+    # How the promo video is made: "" = use settings, "slideshow" = free, "ai" = video AI (paid).
+    video_style: str = ""
 
 
 @dataclass
@@ -164,6 +167,7 @@ class JobResult:
     structure_image: str = ""
     product_page: str = ""
     video: str = ""
+    ai_scene_ok: bool = False      # an AI ad picture was made and accepted
     output_dir: str = ""
     website_result: str = ""
     facebook_result: str = ""

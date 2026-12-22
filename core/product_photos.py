@@ -33,28 +33,68 @@ DEFAULT_PHOTO_PROMPT = (
     "Soft natural daylight, realistic shadows, sharp focus on the package, photorealistic, 50mm lens."
 )
 
-# A full commercial advert photo (no text). The app shows it beside a colour panel that holds the words, so
-# the product should sit in the middle of the frame with a little space around it.
-NO_BRANDS = ("Every object is plain and unbranded: no brand names, no famous products, no drink bottles or cans, "
-             "no text, no letters, no numbers, no logos, no labels with writing, no watermark, no signature.")
+# A full commercial advert photo in the style of a real photo shoot: the product in its real package with
+# YOUR company's label, the natural ingredient around it, a soft background, warm light. The app puts only a
+# few words on a dark fade at the bottom, so the lower part of the picture is kept calm.
+NO_BRANDS = ("No other brand names, no famous products, no drink bottles or cans, no logos, no watermark, "
+             "no signature, no extra text anywhere except the label described.")
 DEFAULT_SCENE_PROMPT = (
-    "High-end commercial advertising photograph for {product_name} ({appearance}). Hero product: a clean "
-    "unbranded {package} with a blank label, standing in the centre of the frame on a glossy round display "
-    "podium, with a small glass bowl of the product in front of it{props_clause}. Background: rich {mood} "
-    "colour studio backdrop with a soft spotlight glow behind the product, gentle light rays and soft bokeh. "
-    "Leave a little empty space around the product; do not let anything touch the edges. " + NO_BRANDS + " "
-    "Cinematic studio lighting, rim light, crisp reflections, photorealistic, sharp focus, advertising photography."
+    "Premium commercial product photograph, like a professional advertising photo shoot, square format. "
+    "Hero product: {hero_package}, standing in the centre of the frame, slightly above the middle, large and in "
+    "sharp focus. {label_clause} {setting} {props_clause_sentence}"
+    "The lower quarter of the picture is a calm, darker surface with nothing important on it. "
+    "Soft natural light from the side, gentle rim light on the product, realistic shadow and reflection, "
+    "shallow depth of field with a softly blurred background, rich but natural colours, photorealistic, "
+    "85mm lens, high-end advertising photography. " + NO_BRANDS
 )
 
 # Puts the user's own product photo into the same kind of scene (images.edit).
 DEFAULT_EDIT_PROMPT = (
-    "Turn this product photo into a high-end commercial advert photo. Keep the product exactly as it is "
-    "(same shape, same packaging, same label) and place it standing in the centre of the frame on a "
-    "glossy round display podium{props_clause}, with a small glass bowl of {product_name} ({appearance}) in "
-    "front. Background: rich {mood} colour studio backdrop with a soft spotlight glow, gentle light rays "
-    "and bokeh. Do not add any new text, brand names, famous products, logos or watermarks; any added objects "
-    "must be plain and unbranded. Cinematic studio lighting, realistic shadows and reflections, photorealistic."
+    "Turn this product photo into a premium commercial advertising photograph, like a professional photo "
+    "shoot. Keep the product exactly as it is (same shape, same packaging, same label and text) and place it "
+    "standing in the centre of the frame, slightly above the middle, large and in sharp focus. {setting} "
+    "{props_clause_sentence}The lower quarter of the picture is a calm, darker surface. Soft natural light, "
+    "gentle rim light, realistic shadow, shallow depth of field, photorealistic. Do not add any new text, "
+    "brand names, famous products, logos or watermarks."
 )
+
+OIL_WORDS = re.compile(r"\b(essential|oil|essence|fragrance|perfume|aroma|flavou?r(ing)?|extract)\b", re.I)
+
+
+def hero_package(product: ProductData) -> str:
+    """The package the product is shown in, the way buyers know it."""
+    name = f"{product.product_name} {product.category}".lower()
+    pack = " ".join(product.standard_packaging).lower()
+    look = (product.appearance or "").lower()
+    liquid = any(w in look for w in ("liquid", "oil", "syrup", "solution", "emulsion"))
+    stuff = (look.split(" with ")[0].strip(" .") or "the product")
+    if OIL_WORDS.search(name) and ("essential" in name or "cosmetic" in name or "fragrance" in name
+                                   or "aroma" in name):
+        return "an amber glass essential-oil bottle with a black cap"
+    if OIL_WORDS.search(name) or (liquid and "food" in name):
+        return "an amber glass bottle with a black screw cap"
+    if liquid:
+        return "a clean white HDPE bottle with a screw cap" if "drum" not in pack else \
+            "a clean blue HDPE chemical drum"
+    if "food" in name or "jar" in pack:
+        return f"a clear glass jar with a white lid, filled with {stuff}, and a small heap of it in front"
+    if "drum" in pack:
+        return f"a clean white fibre drum with the lid off, filled with {stuff}, and a scoop of it in front"
+    return "a clean white woven 25 kg sack standing upright, with a small glass bowl of the product in front"
+
+
+def hero_setting(product: ProductData) -> str:
+    """Where the photo is taken: with the natural source for flavours and oils, a lab for chemicals."""
+    subject = product.photo_subject.strip()
+    if subject:
+        return (f"Setting: fresh {subject} around and in front of the product, some sharp in the foreground "
+                f"and some softly blurred behind, on a natural dark wooden surface, with a softly blurred "
+                f"natural green background and warm light.")
+    if "food" in f"{product.category} {product.product_name}".lower():
+        return ("Setting: a clean, bright kitchen-style worktop of light stone, with softly blurred warm "
+                "background light.")
+    return ("Setting: a clean, modern laboratory bench of white stone, with softly blurred glassware and "
+            "cool daylight behind.")
 
 # Props the AI suggested that would make the image AI draw someone else's product.
 BRANDED_PROPS = re.compile(r"\b(cola|coke|pepsi|sprite|fanta|7up|red ?bull|nestl|starbucks|mcdonald|brand|logo|"
@@ -168,7 +208,21 @@ class PhotoGenerator:
             tpl = self.cfg.get("ai_prompt") or DEFAULT_PHOTO_PROMPT
         from .commercial import mood_colour
         props = safe_props(product.ad_props)
+        if mode in ("scene", "edit"):  # one hero product only: no second bottle or jar, no repeat of the setting
+            props = [x for x in props if not re.search(r"\b(bottle|jar|drum|sack|bag|pouch|container|can)s?\b",
+                                                         x, re.I)
+                     and x.lower() not in product.photo_subject.lower()]
+        brand_name = (self.cfg.get("brand_name") or "").strip()
+        hero = hero_package(product)
+        if brand_name:
+            label_clause = (f'The product has a clean white label with exactly two lines of clear, correctly '
+                            f'spelled text: "{brand_name}" in small letters on top and "{product.product_name}" '
+                            f'in large letters below; nothing else written on it.')
+        else:
+            label_clause = "The product has a clean white label with no text."
         values = {"product_name": product.product_name, "package": package,
+                  "hero_package": hero, "label_clause": label_clause, "setting": hero_setting(product),
+                  "props_clause_sentence": ("Also in the picture: " + ", ".join(props) + ". ") if props else "",
                   "appearance": product.appearance or "white crystalline powder",
                   "category": product.category,
                   "mood": colour_name(mood_colour(product, None, (30, 136, 229))),
@@ -190,9 +244,16 @@ class PhotoGenerator:
                                       size=self.cfg.get("ai_size") or "1024x1024")
         if self.cfg.get("ai_response_b64", True):
             kwargs["response_format"] = "b64_json"
+        base = (self.cfg.get("ai_base_url") or "").lower()
+        ark = any(h in base for h in ("bytepluses", "volces", "/ark", "ark."))
+        if ark:
+            # Seedream (BytePlus / Volcengine Ark) stamps "AI generated" in the corner unless told not to
+            kwargs["extra_body"] = {"watermark": False}
+            if mode == "edit":  # Ark has no /images/edits: the photo goes in "image" on the normal call
+                kwargs["extra_body"]["image"] = _data_url(source_image)
 
         def call():
-            if mode == "edit":
+            if mode == "edit" and not ark:
                 with open(source_image, "rb") as fh:
                     return self.client.images.edit(image=fh, **kwargs)
             return self.client.images.generate(**kwargs)
@@ -241,6 +302,17 @@ class PhotoGenerator:
         resp = self.client.models.list()
         ids = [getattr(m, "id", "") for m in getattr(resp, "data", resp)]
         return f"Connected. {len(ids)} models available."
+
+
+def _data_url(path: Path) -> str:
+    """A reference photo as base64 (turned upright, at most 2048 px, transparency on white)."""
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
+    img.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+    flat = Image.new("RGB", img.size, (255, 255, 255))
+    flat.paste(img, mask=img.getchannel("A"))
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=92)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def photo_slug(product: ProductData) -> str:

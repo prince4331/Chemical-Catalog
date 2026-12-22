@@ -19,7 +19,7 @@ from tests.test_pipeline_video import make_pipeline
 BRAND = {"company_name": "Demo Chemicals", "whatsapp": "+880 1XXX-XXXXXX", "accent_color": "#FFB300"}
 
 
-def jpeg(colour=(200, 180, 150), size=(1600, 1200)) -> bytes:
+def jpeg(colour=(236, 233, 226), size=(1600, 1200)) -> bytes:  # off-white, like the powders tested
     buf = io.BytesIO()
     Image.new("RGB", size, colour).save(buf, "JPEG")
     return buf.getvalue()
@@ -238,3 +238,19 @@ def test_ai_prompts_ban_brands_and_watermarks():
         text = gen.build_prompt(p, mode)
         assert "Coca" not in text and "soda can" not in text and "fresh lemons" in text
         assert "watermark" in text and "brand" in text
+
+
+def test_e_numbers_are_not_searched_and_archive_photos_are_refused(tmp_path):
+    benzoate = ProductData("Sodium Benzoate (Food Grade)", "Food Chemical", "C7H5NaO2", "532-32-1", ["Food Grade"],
+                           synonyms=["E211", "Benzoate of soda", "532-32-1"], appearance="White powder")
+    s = StockPhotoSearcher({})
+    assert not any(q in ("E211", "532-32-1") for q, _ in s.queries(benzoate))
+    train = {"url": "https://img.ov.example/t.jpg", "license": "cc0", "width": 2400, "height": 2000,
+             "title": "PB15 CLASS LOCOMOTIVE No 444 WITH TRAIN CREW Sodium Benzoate E211"}
+    http = FakeHTTP(openverse={"results": [train]})
+    assert StockPhotoSearcher({"allow_generic": False}, http_get=http).find(benzoate, tmp_path) is None
+    from core.stock_photos import _Hit
+    hit = _Hit(url="u", provider="openverse", text="Benzoate", width=2000, height=1600)
+    assert not s.relevant(hit, "Benzoate", False)               # one word, nothing says it is a product
+    hit.text = "Benzoate preservative powder in a jar"
+    assert s.relevant(hit, "Benzoate", False)
