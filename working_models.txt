@@ -1,0 +1,47 @@
+=== BytePlus ModelArk (https://ark.ap-southeast.bytepluses.com/api/v3) ===
+
+[Chat / Text / VLM]
+seed-2-0-pro-260328
+seed-2-0-lite-260428
+seed-2-0-mini-260428
+seed-2-0-code-preview-260328
+
+[Image Generation]
+seedream-5-0-260128
+seedream-4-5-251128
+seedream-4-0-20260415
+seedream-4-0-250828
+
+[Video Generation]
+seedance-1-0-pro-fast-251015
+seedance-1-0-pro-250528
+
+[Embedding]
+skylark-embedding-vision-251215
+
+
+=== Google AI Studio (https://generativelanguage.googleapis.com/v1beta) ===
+
+[Text / Multimodal]
+models/gemini-4-hydrogen
+models/gemini-3.7-flash
+models/gemini-3.6-flash
+models/gemini-3.5-flash
+models/gemini-3.5-flash-lite
+models/gemini-3-flash-preview
+models/gemini-3.1-flash-lite
+models/gemini-3.1-flash-lite-preview
+models/gemini-flash-lite-latest
+models/gemma-4-31b-it
+models/gemini-robotics-er-2-preview
+
+[Transcription & TTS]
+models/gemini-3.5-transcribe
+models/gemini-transcribe-1
+models/gemini-3.8-flash-tts
+models/gemini-3.8-flash-lite-tts
+
+[Embedding]
+models/gemini-embedding-001
+models/gemini-embedding-2-preview
+models/gemini-embedding-2

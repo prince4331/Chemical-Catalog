@@ -1254,26 +1254,45 @@ class AdComposer:
     def compose(self, product: ProductData, product_img: Image.Image | None,
                 template: str = "commercial", size: str | tuple = "1080x1080",
                 photo: Image.Image | None = None, ai_scene: Image.Image | None = None,
-                photo_kind: str = "") -> Image.Image:
+                photo_kind: str = "", subject: Image.Image | None = None) -> Image.Image:
         """``product_img`` is the background-free cut-out; ``photo`` the original product photo;
         ``ai_scene`` an AI-made commercial photo (when given it fills the ad, whatever the template).
         A free stock photo (``photo_kind`` "stock") is shown as a whole photo beside a colour panel."""
-        from .commercial import compose_ai_scene, compose_commercial, compose_photo
+        from .commercial import compose_commercial, compose_photo, compose_scene, compose_text_only, inset_crop
+        from .stock_photos import subject_from_name
         templates = load_templates()
         tpl = templates.get(template) or templates["commercial"]
         W, H = AD_SIZES.get(size, (1080, 1080)) if isinstance(size, str) else size
         if ai_scene is not None:
-            return compose_ai_scene(self, product, ai_scene, (W, H), product_img)
+            return compose_scene(self, product, inset_crop(ai_scene.convert("RGB"), 0.03), (W, H), None,
+                                 sharp=True)
+        if photo_kind == "web":
+            # photos found by web search show other companies' packs and labels: never in an ad
+            product_img, photo = None, None
         layout = tpl.get("layout", "classic")
         if layout == "commercial":
+            # Only real photos are used: no drawn bag or bottle.
             if photo is not None and photo_kind == "stock":
-                return compose_photo(self, product, photo, (W, H), product_img)
+                return compose_photo(self, product, photo, (W, H), product_img, inset=subject)
+            if subject is not None:
+                # a photo-shoot scene: the source photo (lemongrass) fills the ad, and only YOUR product photo
+                # stands in front - a bottle found on the web carries another company's label
+                own = photo_kind in ("input", "folder", "")
+                front = trim_transparent(product_img.convert("RGBA")) if product_img is not None and own else None
+                label = (product.photo_subject or subject_from_name(product.product_name)).strip()
+                label = label[:1].upper() + label[1:]
+                return compose_scene(self, product, subject, (W, H), front,
+                                     subject_label=label if front is not None else "")
+            if product_img is None:
+                return compose_text_only(self, product, (W, H))
             return compose_commercial(self, product, product_img, (W, H))
         if layout == "hero":
             if photo is not None:
                 return self.compose_hero(product, photo, (W, H))
             layout = "studio"
         if layout == "studio":
+            if product_img is None:   # no real photo: words only, never a drawn package
+                return compose_text_only(self, product, (W, H))
             return self.compose_studio(product, product_img, (W, H))
         canvas = self._background((W, H), tpl)
         d = ImageDraw.Draw(canvas)
@@ -1398,6 +1417,9 @@ class ProductPhoto:
     kind: str = ""                       # input | folder | stock | ai | web | "" (none -> printed mock-up)
     credit: dict | None = None           # stock photos: provider, photographer, licence, page link
     qa_rejected: list = field(default_factory=list)  # photos the AI quality check refused, with why
+    subject: Image.Image | None = None   # photo of what it is made from / tastes like (mangoes for mango flavour)
+    subject_source: str = ""
+    subject_credit: dict | None = None
 
 
 class MediaStudio:
@@ -1414,26 +1436,52 @@ class MediaStudio:
         self.searcher = searcher or ImageSearcher(search_cfg)
         self.remover = remover or BackgroundRemover(enabled=bool(search_cfg.get("remove_background", True)))
         self.library = library or PhotoLibrary(self.photo_cfg.get("photos_folder", ""))
-        self.generator = generator or PhotoGenerator(self.photo_cfg)
+        self.generator = generator or PhotoGenerator(
+            dict(self.photo_cfg, brand_name=self.photo_cfg.get("brand_name") or brand.get("company_name", "")))
         self.stock = stock or StockPhotoSearcher(stock_cfg if stock_cfg is not None else {"enabled": False})
         self.composer = AdComposer(brand)
+        self.ask: Callable[[dict], bool] | None = None   # set when the user wants to be asked about found photos
         from .vision_qa import VisionQA
         self.qa = qa or VisionQA({"enabled": False})
 
-    def _qa_gate(self, product: ProductData, rejected: list[dict]) -> Callable[[Path], bool] | None:
-        """accept(path) for photo searches: the AI quality check, at most ``max_photo_checks`` per product."""
+    def _qa_gate(self, product: ProductData, rejected: list[dict], subject: str = "",
+                 budget: list | None = None, strict: bool = False) -> Callable[[Path], bool] | None:
+        """accept(path) for photo searches: the AI quality check, at most ``max_photo_checks`` per product.
+        ``strict``: a photo the AI could not actually look at is refused (used for guessed look-alikes)."""
         if not self.qa.check_photos:
-            return None
-        budget = [int(self.qa.cfg.get("max_photo_checks", 6))]
+            return (lambda path: False) if strict else None
+        budget = budget if budget is not None else [int(self.qa.cfg.get("max_photo_checks", 6))]
 
         def accept(path: Path) -> bool:
             if budget[0] <= 0:
                 return False         # out of checks: don't use unchecked internet photos
             budget[0] -= 1
-            v = self.qa.check_photo(product, path)
+            v = self.qa.check_subject(product, path, subject) if subject else self.qa.check_photo(product, path)
+            if not v.ok and self.ask is not None and v.checked and \
+                    self.ask({"product": product.product_name, "what": f"{subject or 'product'} photo",
+                              "image": path, "reason": v.reason}):
+                log.info("%s: you KEPT the photo %s (the AI QA said: %s).", product.product_name, Path(path).name,
+                         v.reason)
+                return True
             if not v.ok:
                 rejected.append({"photo": Path(path).name, "reason": v.reason})
-            return v.ok
+            return v.ok and (v.checked or not strict)
+        return accept
+
+    @staticmethod
+    def _colour_gate(product: ProductData, rejected: list[dict],
+                     then: Callable[[Path], bool] | None) -> Callable[[Path], bool]:
+        """accept(path): free colour check first (white baking powder is never a brown cocoa photo),
+        then the AI quality check when it is on."""
+        from .photo_check import colour_matches
+
+        def accept(path: Path) -> bool:
+            ok, why = colour_matches(path, product.appearance)
+            if not ok:
+                log.info("Photo %s refused for %s: %s", Path(path).name, product.product_name, why)
+                rejected.append({"photo": Path(path).name, "reason": why})
+                return False
+            return then(path) if then is not None else True
         return accept
 
     def _from_ai(self, product: ProductData, work_dir: Path) -> Path | None:
@@ -1467,7 +1515,11 @@ class MediaStudio:
                 log.warning("Image file from input not found: %s", local_image)
         order = self.photo_cfg.get("order") or ["folder", "stock", "ai", "web"]
         rejected: list[dict] = []
-        accept = self._qa_gate(product, rejected)
+        budget = [int(self.qa.cfg.get("max_photo_checks", 6))]
+        accept = self._colour_gate(product, rejected, self._qa_gate(product, rejected, budget=budget))
+        # the source photo (lemongrass) has its own checks: it must not use up the product photo's
+        subject = self._subject_photo(product, work_dir, rejected, [3], stop_event) \
+            if self.photo_cfg.get("show_subject", True) and not local_image else None
         for source in order:
             if src is not None:
                 break
@@ -1477,7 +1529,15 @@ class MediaStudio:
                 src = self.library.find(product.product_name, input_name)
                 kind = "folder"
             elif source == "stock":
-                found = self.stock.find(product, work_dir, stop_event=stop_event, accept=accept)
+                # with a photo of the source (mangoes), a look-alike "yellow liquid" photo adds nothing
+                found = self.stock.find(product, work_dir, stop_event=stop_event, accept=accept, generic=False)
+                if not found and subject is None and self.qa.check_photos:
+                    # a guessed look-alike ("white powder") is only used when the vision AI says it fits:
+                    # unchecked, it was cocoa, snow or washing powder for baking powder
+                    strict = self._colour_gate(product, rejected,
+                                               self._qa_gate(product, rejected, budget=budget, strict=True))
+                    found = self.stock.find(product, work_dir, stop_event=stop_event, accept=strict,
+                                            only_generic=True)
                 if found:
                     src, kind, credit = Path(found.path), "stock", found.credit()
             elif source == "ai":
@@ -1488,10 +1548,20 @@ class MediaStudio:
                 if src is not None and accept is not None and not accept(src):
                     src = None
             elif source == "web" and self.search_cfg.get("enabled", True):
-                src = self.searcher.find_and_download(product, work_dir, stop_event=stop_event, accept=accept)
+                # web image search returns anything (machines, other brands' packs): only what the vision AI
+                # has looked at and approved is used
+                if not self.photo_cfg.get("allow_web_photos", False):
+                    continue    # web photos show other companies' packs and labels: never used in ads
+                if not self.qa.check_photos:
+                    log.info("Web image search skipped for %s: turn on the AI quality check to use web photos.",
+                             product.product_name)
+                    continue
+                strict = self._colour_gate(product, rejected,
+                                           self._qa_gate(product, rejected, budget=budget, strict=True))
+                src = self.searcher.find_and_download(product, work_dir, stop_event=stop_event, accept=strict)
                 kind = "web"
         if src is None:
-            return ProductPhoto(qa_rejected=rejected)
+            return ProductPhoto(qa_rejected=rejected, **(subject or {}))
         img = ImageOps.exif_transpose(Image.open(src))
         img.load()
         has_alpha = img.mode in ("RGBA", "LA", "P") and img.convert("RGBA").getchannel("A").getextrema()[0] < 250
@@ -1504,7 +1574,27 @@ class MediaStudio:
             photo = rgba.convert("RGB")
         log.info("Product photo for %s: %s (%s)", product.product_name, Path(src).name, kind)
         return ProductPhoto(photo=photo, cutout=cutout, source=str(src), kind=kind, credit=credit,
-                            qa_rejected=rejected)
+                            qa_rejected=rejected, **(subject or {}))
+
+    def _subject_photo(self, product: ProductData, work_dir: Path, rejected: list, budget: list,
+                       stop_event: threading.Event | None) -> dict | None:
+        """A free photo of what the product is made from / tastes like, e.g. fresh mangoes for mango flavour."""
+        queries = self.stock.subject_queries(product) if self.stock.enabled else []
+        if not queries:
+            return None
+        accept = self._qa_gate(product, rejected, subject=queries[0], budget=budget)
+        try:
+            found = self.stock.find_subject(product, work_dir, stop_event=stop_event, accept=accept)
+        except CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Source photo search failed for %s: %s", product.product_name, exc)
+            return None
+        if not found:
+            return None
+        img = ImageOps.exif_transpose(Image.open(found.path)).convert("RGB")
+        log.info("Source photo for %s: %s (%s)", product.product_name, found.query, found.provider)
+        return {"subject": img, "subject_source": found.path, "subject_credit": found.credit()}
 
     def get_product_cutout(self, product: ProductData, work_dir: Path, local_image: str = "",
                            stop_event: threading.Event | None = None) -> tuple[Image.Image | None, str]:
@@ -1534,10 +1624,10 @@ class MediaStudio:
     def make_ad(self, product: ProductData, cutout: Image.Image | None, out_path: Path,
                 template: str | None = None, size: str | None = None,
                 photo: Image.Image | None = None, ai_scene: Image.Image | None = None,
-                photo_kind: str = "") -> Path:
+                photo_kind: str = "", subject: Image.Image | None = None) -> Path:
         img = self.composer.compose(product, cutout, template or self.brand.get("template", "commercial"),
                                     size or self.brand.get("ad_size", "1080x1080"), photo=photo, ai_scene=ai_scene,
-                                    photo_kind=photo_kind)
+                                    photo_kind=photo_kind, subject=subject)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() in (".jpg", ".jpeg"):
             img.convert("RGB").save(out_path, "JPEG", quality=92, optimize=True)

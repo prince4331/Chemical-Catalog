@@ -111,7 +111,9 @@ def test_old_settings_switch_to_commercial(tmp_path):
 def test_scene_and_edit_prompts(tmp_path, product_photo):
     gen = PhotoGenerator({"ai_model": "gpt-image-1", "ai_base_url": "u", "ai_api_key": "k"})
     scene = gen.build_prompt(beta(), "scene")
-    assert "fresh carrots" in scene and "centre of the frame" in scene and "no watermark" in scene and "warm orange" in scene and "no logos" in scene
+    assert "fresh carrots" in scene and "centre of the frame" in scene and "no watermark" in scene and "no logos" in scene
+    branded = PhotoGenerator({"brand_name": "SM Corporation"}).build_prompt(beta(), "scene")
+    assert '"SM Corporation"' in branded and f'"{beta().product_name}"' in branded   # YOUR label, no one else's
     edit = gen.build_prompt(beta(), "edit")
     assert "Keep the product exactly" in edit
     fake = FakeImages()
@@ -176,6 +178,15 @@ def test_pipeline_design_style_makes_no_ai_call(settings, product_photo):
     pipe = _ai_pipeline(settings, product_photo, fake)
     settings.set("product_photo", "order", ["folder", "web"])
     pipe.media.photo_cfg["order"] = ["folder", "web"]
+    job = pipe.run(JobResult(input=ProductInput("citric acid")),
+                   JobOptions(generate_ad_image=True, export_excel=False, ad_style="design"), threading.Event())
+    assert job.status == "done" and fake.calls == []
+
+
+def test_design_style_never_makes_an_ai_photo_even_with_ai_in_the_photo_order(settings, product_photo):
+    fake = FakeImages()
+    pipe = _ai_pipeline(settings, product_photo, fake)
+    pipe.media.photo_cfg["order"] = ["folder", "ai", "web"]
     job = pipe.run(JobResult(input=ProductInput("citric acid")),
                    JobOptions(generate_ad_image=True, export_excel=False, ad_style="design"), threading.Event())
     assert job.status == "done" and fake.calls == []

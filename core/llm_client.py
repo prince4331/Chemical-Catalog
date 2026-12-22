@@ -113,7 +113,7 @@ Business context: {business_context}
 
 Return ONLY one JSON object (no markdown, no commentary) with exactly these keys:
 {{
-  "product_name": string  // clean commercial name, correct capitalisation,
+  "product_name": string  // clean commercial name with spelling mistakes corrected, correct capitalisation,
   "category": one of {json.dumps(CATEGORIES)},
   "chemical_formula": string  // e.g. "NaHCO3"; "N/A" if not a single defined chemical,
   "cas_number": string  // e.g. "144-55-8"; "N/A" if not applicable or not certain,
@@ -127,11 +127,18 @@ Return ONLY one JSON object (no markdown, no commentary) with exactly these keys
   "ad_benefits": [string]  // exactly 3 short selling points, 2-4 words each (max 26 characters), e.g. "Food grade", "Rich natural colour",
   "ad_color": string  // hex colour matching the product's real colour or mood, e.g. "#F57C00" for beta carotene,
   "ad_props": [string]  // 2-4 objects to style a commercial photo of it, e.g. "fresh carrots", "orange juice glass",
+  "photo_subject": string  // 1-3 words: the natural thing its ad photo should show next to it, e.g. "fresh mangoes"
+                           // for mango flavour, "lavender flowers" for lavender oil, "vanilla pods" for vanilla
+                           // essence; "" for chemicals, additives and preservatives (they are not made of a food),
   "website_full_description": string,
   "facebook_short_caption": string
 }}
 
 Rules:
+- The seller types product names fast and often misspells them ("Msngo flavor", "Sodim benzoat",
+  "citrik acid"). Work out the product they mean and use the correctly spelt name everywhere,
+  including product_name, the description, the caption and the headline. Use British spelling for
+  "Flavour" and "Colour" in names.
 - Accuracy first. Never invent a CAS number or formula: if you are not certain, use "N/A".
   Mixtures, blends, branded or general products use "N/A" for both.
 - website_full_description: 220-420 words of professional B2B English for a product page, plain text
@@ -143,8 +150,9 @@ Rules:
   details below, then 5-8 relevant hashtags (e.g. #MitfordDhaka #ChemicalSupplier #Wholesale).
   It must be much shorter than the website description.
 - ad_headline / ad_benefits: honest, no prices or certifications you cannot know. ad_color: the product's own
-  colour (orange, red, green...); for white or colourless products pick a fresh, saturated colour that suits
-  its use (never grey, white, black or beige).
+  colour (orange, red, green...); for white or colourless products pick a clean, cool, saturated colour
+  (deep blue, teal, green or royal purple) - never brown, tan, amber, orange, grey, white, black or beige,
+  which make a white product look brown or dirty.
   ad_props: plain, unbranded things linked to its use (fruit, leaves, bakery bread, plain glass jars, lab
   glassware), no people, no drink bottles or cans, no brand names.
 - Contact details to use in the caption: {contact}

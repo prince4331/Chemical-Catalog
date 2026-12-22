@@ -19,7 +19,7 @@ from tests.test_pipeline_video import make_pipeline
 BRAND = {"company_name": "Demo Chemicals", "whatsapp": "+880 1XXX-XXXXXX", "accent_color": "#FFB300"}
 
 
-def jpeg(colour=(200, 180, 150), size=(1600, 1200)) -> bytes:
+def jpeg(colour=(236, 233, 226), size=(1600, 1200)) -> bytes:  # off-white, like the powders tested
     buf = io.BytesIO()
     Image.new("RGB", size, colour).save(buf, "JPEG")
     return buf.getvalue()

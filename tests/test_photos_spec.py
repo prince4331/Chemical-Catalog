@@ -146,6 +146,9 @@ def test_photo_order_folder_then_ai_then_web(settings, tmp_path, product_photo, 
     assert res2.kind == "folder" and len(client.calls) == 1        # no second paid call
 
     web = _studio(settings, tmp_path, product_photo, ["folder", "web"])
+    from tests.test_photo_check import ApproveAll
+    web.qa = ApproveAll()
+    web.photo_cfg["allow_web_photos"] = True                                          # web photos are only used once checked
     assert web.get_product_photo(citric(), tmp_path / "w2").kind == "web"
     none = _studio(settings, tmp_path, product_photo, ["folder"])
     assert none.get_product_photo(citric(), tmp_path / "w3").photo is None

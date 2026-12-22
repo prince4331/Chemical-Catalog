@@ -34,6 +34,9 @@ def make_pipeline(settings, product_photo, *, fb_http=None, web_http=None, llm_r
     media = MediaStudio(eff["brand"], eff["image_search"], searcher=searcher,
                         remover=BackgroundRemover(enabled=True))
     media.remover._rembg = lambda img: None  # skip the AI model download in tests; plain removal runs
+    from tests.test_photo_check import ApproveAll
+    media.qa = ApproveAll()
+    media.photo_cfg["allow_web_photos"] = True                  # web photos are only used once the vision AI approved them
     video = VideoMaker(eff["brand"], dict(eff["video"], duration_seconds=10, fps=12), tts_fn=fake_tts)
     web_cfg = dict(eff["website"], mode="rest")
     web_cfg["rest"] = dict(web_cfg["rest"], endpoint_url="https://shop.example/api/products", token="T")

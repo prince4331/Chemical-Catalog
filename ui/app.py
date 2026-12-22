@@ -74,6 +74,12 @@ class CatalogApp(ctk.CTk):
             if not (ph.get("ai_model") and ph.get("ai_base_url") and ph.get("ai_api_key")):
                 return ("'AI image' needs an image model, base URL and key in AI & Integrations > Product photo AI, "
                         "or pick 'Design (free)'.")
+        if opts.generate_video and opts.video_style == "ai":
+            from core.video_ai import video_settings
+            va = video_settings(self.settings.section("video_ai"), self.settings.section("product_photo"))
+            if not (va.get("ai_model") and va.get("ai_base_url") and va.get("ai_api_key")):
+                return ("'AI video' needs a video model, base URL and key in AI & Integrations > Video AI, "
+                        "or pick 'Slideshow (free)'.")
         if opts.generate_video and not find_binary("ffmpeg", self.settings.get("video", "ffmpeg_path", default="")):
             return "Video needs ffmpeg. Install it (see README) or untick 'Generate Promo Video'."
         if opts.post_facebook:
@@ -114,6 +120,10 @@ class CatalogApp(ctk.CTk):
                 if kind == "job":
                     self.queue_tab.update_job(payload)
                     self.generator.show_job(payload)
+                elif kind == "confirm":
+                    from .confirm_dialog import ConfirmRejectDialog
+                    self.header_status.configure(text="Waiting for your decision…", text_color="#F0B44C")
+                    ConfirmRejectDialog(self, payload)
                 elif kind == "progress":
                     self.generator.set_progress(*payload)
                 elif kind == "batch_done":

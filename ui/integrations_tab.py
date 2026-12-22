@@ -120,6 +120,11 @@ class IntegrationsTab:
         self.qa_ads_var = ctk.BooleanVar(value=qa.get("check_ads", True))
         ctk.CTkCheckBox(f, text="Check the finished ad (name spelling, picture fits, nothing broken)",
                         variable=self.qa_ads_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
+        self._ask_labels = {"ai": "Ask me before it rejects an AI picture or the finished ad",
+                            "all": "Ask me every time (also found stock / source photos)",
+                            "off": "Never ask: the AI decides alone"}
+        self.qa_ask_var = V(value=self._ask_labels.get(qa.get("ask_me", "ai"), self._ask_labels["ai"]))
+        option_row(f, r, "Before rejecting", self.qa_ask_var, list(self._ask_labels.values())); r += 1
         self.qa_base_var = V(value=qa.get("base_url", ""))
         entry_row(f, r, "Vision base URL", self.qa_base_var,
                   placeholder="empty = same as the main AI above"); r += 1
@@ -140,9 +145,6 @@ class IntegrationsTab:
         section_label(f, "Product photo AI (optional, paid per image)", r); r += 1
         ctk.CTkLabel(f, text="These settings are also used when you pick 'AI image' for the ad on the Generator screen.",
                      anchor="w", text_color="gray60").grid(row=r, column=1, sticky="w", padx=12, pady=(0, 3)); r += 1
-        self.photo_ai_var = ctk.BooleanVar(value=ph.get("ai_generate", False))
-        ctk.CTkCheckBox(f, text="Make a realistic product photo with AI when the folder has none",
-                        variable=self.photo_ai_var).grid(row=r, column=1, sticky="w", padx=12, pady=3); r += 1
         self.photo_base_var = V(value=ph.get("ai_base_url", "https://api.openai.com/v1"))
         entry_row(f, r, "Image API base URL", self.photo_base_var); r += 1
         self.photo_key_var = V(value=ph.get("ai_api_key", ""))
@@ -189,6 +191,27 @@ class IntegrationsTab:
         entry_row(f, r, "Extra search words", self.query_suffix_var); r += 1
         self.min_res_var = V(value=str(im.get("min_width", 400)))
         entry_row(f, r, "Minimum image size (px)", self.min_res_var, width=120); r += 1
+
+        # --------------------------------------------------------- video AI
+        section_label(f, "Video AI (optional, paid per video)", r); r += 1
+        va = s.get("video_ai", {})
+        self.va_model_var = V(value=va.get("ai_model", ""))
+        entry_row(f, r, "Video model", self.va_model_var,
+                  placeholder="e.g. seedance-1-0-pro-250528 (turn it on in your BytePlus console)"); r += 1
+        self.va_base_var = V(value=va.get("ai_base_url", ""))
+        entry_row(f, r, "Video base URL", self.va_base_var,
+                  placeholder="empty = same as Product photo AI"); r += 1
+        self.va_key_var = V(value=va.get("ai_api_key", ""))
+        entry_row(f, r, "Video API key", self.va_key_var, show="•",
+                  placeholder="empty = same key as Product photo AI"); r += 1
+        self.va_seconds_var = V(value=str(va.get("duration", 5)))
+        option_row(f, r, "AI clip length (s)", self.va_seconds_var, ["5", "10"]); r += 1
+        self.va_res_var = V(value=va.get("resolution", "720p"))
+        option_row(f, r, "AI clip quality", self.va_res_var, ["480p", "720p", "1080p"]); r += 1
+        ctk.CTkLabel(f, text=("Works with BytePlus ModelArk (Seedance). Choose 'AI video (paid)' in the Generator "
+                              "tab to use it. Longer and sharper clips cost more."),
+                     wraplength=620, justify="left", text_color="gray60").grid(row=r, column=1, columnspan=2,
+                                                                               sticky="w", padx=12); r += 1
 
         # --------------------------------------------------------- video
         section_label(f, "Promo video", r); r += 1
@@ -355,7 +378,8 @@ class IntegrationsTab:
     def collect_qa(self) -> dict:
         return {"enabled": bool(self.qa_on_var.get()), "check_photos": bool(self.qa_photos_var.get()),
                 "check_ads": bool(self.qa_ads_var.get()), "base_url": self.qa_base_var.get().strip(),
-                "api_key": self.qa_key_var.get().strip(), "model": self.qa_model_var.get().strip()}
+                "api_key": self.qa_key_var.get().strip(), "model": self.qa_model_var.get().strip(),
+                "ask_me": next((k for k, v in self._ask_labels.items() if v == self.qa_ask_var.get()), "ai")}
 
     def test_qa(self):
         from core.vision_qa import VisionQA
@@ -426,7 +450,7 @@ class IntegrationsTab:
             st.set("stock_photos", k, v)
         for k, v in self.collect_qa().items():
             st.set("vision_qa", k, v)
-        st.set("product_photo", "ai_generate", bool(self.photo_ai_var.get()))
+        st.set("product_photo", "ai_generate", False)   # only the 'AI image (paid)' ad style pays for AI images
         st.set("product_photo", "ai_base_url", self.photo_base_var.get().strip())
         st.set("product_photo", "ai_api_key", self.photo_key_var.get().strip())
         st.set("product_photo", "ai_model", self.photo_model_var.get().strip())
@@ -441,6 +465,11 @@ class IntegrationsTab:
         st.set("image_search", "query_suffix", self.query_suffix_var.get().strip())
         st.set("image_search", "min_width", min_res)
         st.set("image_search", "min_height", min_res)
+        st.set("video_ai", "ai_model", self.va_model_var.get().strip())
+        st.set("video_ai", "ai_base_url", self.va_base_var.get().strip())
+        st.set("video_ai", "ai_api_key", self.va_key_var.get().strip())
+        st.set("video_ai", "duration", int(self.va_seconds_var.get() or 5))
+        st.set("video_ai", "resolution", self.va_res_var.get())
         st.set("video", "tts_voice", self.voice_var.get().strip())
         st.set("video", "tts_enabled", bool(self.tts_var.get()))
         st.set("video", "background_music_path", self.music_var.get().strip())

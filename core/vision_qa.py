@@ -13,6 +13,7 @@ it is not tried again for the rest of the run, so a text-only model never costs 
 from __future__ import annotations
 
 import base64
+import re
 import io
 import logging
 import threading
@@ -46,21 +47,53 @@ We want to use this picture in a commercial advertisement for: {name}
 Category: {category}. Looks like: {appearance}.
 
 Accept the picture only if it shows one of these:
-- the product itself (e.g. the powder, crystals, granules, flakes or liquid), or a very close look-alike
-  (for example any white powder for a white powder product),
-- the product in a bowl, spoon, jar, bottle, sack, bag, drum or lab glassware,
-- something the product is clearly made into or used for, shown as a clean product shot.
+- the product itself (e.g. the powder, crystals, granules, flakes or liquid), or a plain look-alike a buyer
+  would take for it (a plain white powder in a bowl for a white powder product),
+- the product in a plain bowl, spoon, jar, bottle, sack, bag, drum or lab glassware.
 
-Reject it if it shows mainly an unrelated subject (vehicles, trains, buildings, landscapes, animals, people,
-portraits, old archive scans, documents, maps, screenshots, diagrams, text pages), another company's brand
-or logo, a different-looking product (wrong colour or form), or if it is blurry, broken or very low quality.
+Reject it if:
+- a buyer would say it is a DIFFERENT product (e.g. cocoa, spices, coffee, flour bags, washing powder or
+  detergent, cosmetics, drugs, pickles, snow, sand), even if it is the same colour,
+- it has the wrong colour or form for "{appearance}",
+- it shows mainly an unrelated subject (vehicles, buildings, landscapes, animals, people, old archive scans,
+  adverts, documents, maps, screenshots, diagrams, text pages),
+- any brand name, label text or logo of another company is readable,
+- it is blurry, broken, dark or very low quality.
+When unsure, reject: a wrong photo is worse than none.{own_brand}
+
+Answer only JSON: {{"ok": true or false, "shows": "<what the picture shows, max 12 words>",
+"reason": "<why, max 20 words>"}}"""
+
+SUBJECT_PROMPT = """You are the quality manager of a wholesale chemical and raw-material company.
+We want to show this picture next to our product "{name}" in an advertisement, to show what it is made
+from or tastes / smells like. The picture should clearly show: {subject}.
+
+Accept it only if {subject} is clearly the main subject, it looks fresh and appetising (or clean), and it is a
+good quality photo. Reject it if it mainly shows something else, people, another company's brand, logo or
+packaging, a lot of text, or if it is blurry or broken.
+
+Answer only JSON: {{"ok": true or false, "shows": "<what the picture shows, max 12 words>",
+"reason": "<why, max 20 words>"}}"""
+
+SCENE_PROMPT = """You are the quality manager of a wholesale chemical and raw-material company.
+This is an AI-made advertising photo for our product: {name} (looks like: {appearance}).
+It is meant to show our product in its package with our own label, among things that fit it.
+
+Accept it unless a customer would see a REAL problem:
+- the label text is misspelled, garbled, or names a different product,
+- a logo or brand name of ANOTHER company is visible,
+- it clearly shows a different product, or something unsafe, disturbing or unrelated,
+- extra text, watermarks or "AI generated" marks are visible,
+- it is broken, distorted or very low quality.
+Do NOT reject it for packaging choices: tinted glass (amber, brown, blue, green), plastic or metal containers
+change how the liquid looks and are normal. Do not reject it for small differences in shade or props.{own_brand}
 
 Answer only JSON: {{"ok": true or false, "shows": "<what the picture shows, max 12 words>",
 "reason": "<why, max 20 words>"}}"""
 
 AD_PROMPT = """You are the quality manager of a wholesale chemical and raw-material company.
 This is a finished advertisement image for: {name}
-Its picture should show the product (looks like: {appearance}) or a fitting product shot.
+Its picture should show the product (looks like: {appearance}) or a fitting product shot{subject_line}.
 
 Check it:
 1. Is the product name "{name}" written correctly and readable?
@@ -69,7 +102,7 @@ Check it:
 3. Is anything broken: text cut off, text overlapping other text, garbled letters, empty areas, glitches?
 
 Answer only JSON: {{"ok": true or false, "problems": ["<short problem>", ...], "reason": "<one line summary>"}}
-"ok" is false only for a real problem a customer would notice."""
+"ok" is false only for a real problem a customer would notice.{own_brand}"""
 
 
 def image_data_url(image: Image.Image | str | Path, max_side: int = 1024) -> str:
@@ -79,6 +112,16 @@ def image_data_url(image: Image.Image | str | Path, max_side: int = 1024) -> str
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+_NOT_SEEN = re.compile(r"no (image|picture|photo)|(image|picture|photo)\s+(was\s+)?(not|wasn't)\s+"
+                       r"(provided|attached|received|included|visible|shown)|not (provided|attached|received)|"
+                       r"cannot see|can't see|unable to (see|view)", re.I)
+
+
+def _did_not_see(data: dict) -> bool:
+    """The model answered about a picture it never got ("No image provided")."""
+    return bool(_NOT_SEEN.search(f"{data.get('shows', '')} {data.get('reason', '')}"))
 
 
 class VisionQA:
@@ -132,6 +175,14 @@ class VisionQA:
                                       timeout=float(self.cfg.get("timeout_seconds", 60)), max_retries=1)
             return self._client
 
+    def _own_brand(self) -> str:
+        """The seller's own name on the label is wanted, not "another company's brand"."""
+        name = (self.cfg.get("brand_name") or "").strip()
+        if not name:
+            return ""
+        return (f'\nThe seller is "{name}". Its own name "{name}" on the product label is CORRECT and wanted: '
+                f'never reject the picture for it. Only names, brands or logos of OTHER companies are a problem.')
+
     # ------------------------------------------------------------ calls
     def _ask(self, prompt: str, image) -> dict:
         resp = self.client().chat.completions.create(
@@ -146,6 +197,11 @@ class VisionQA:
             return SKIPPED
         try:
             data = self._ask(prompt, image)
+            if _did_not_see(data):       # some gateways now and then drop the picture: ask once more
+                data = self._ask(prompt, image)
+                if _did_not_see(data):
+                    log.warning("AI quality check: the model did not receive the %s picture; not used.", what)
+                    return Verdict(ok=False, reason="the AI did not receive the picture", checked=False)
         except LLMError as exc:          # it answered, but not in JSON: keep checking the next ones
             log.warning("AI quality check of the %s gave no clear answer (%s); using it unchecked.", what, exc)
             return SKIPPED
@@ -174,7 +230,8 @@ class VisionQA:
         """Is this picture right for the product's ad?"""
         if not self.check_photos:
             return SKIPPED
-        prompt = PHOTO_PROMPT.format(name=product.product_name, category=product.category or "chemical",
+        prompt = PHOTO_PROMPT.format(own_brand=self._own_brand(), name=product.product_name,
+                                     category=product.category or "chemical",
                                      appearance=product.appearance or "not given")
         v = self._verdict(prompt, image, "photo")
         if v.checked:
@@ -182,11 +239,35 @@ class VisionQA:
                      v.reason)
         return v
 
+    def check_scene(self, product: ProductData, image) -> Verdict:
+        """Is the AI-made ad photo fine? Judged on real problems only (label, other brands, wrong product)."""
+        if not self.check_photos:
+            return SKIPPED
+        prompt = SCENE_PROMPT.format(own_brand=self._own_brand(), name=product.product_name,
+                                     appearance=product.appearance or "not given")
+        v = self._verdict(prompt, image, "AI photo")
+        if v.checked:
+            log.info("AI QA %s the AI photo for %s: %s", "accepted" if v.ok else "REJECTED", product.product_name,
+                     v.reason)
+        return v
+
+    def check_subject(self, product: ProductData, image, subject: str) -> Verdict:
+        """Does this picture clearly show the product's source (e.g. fresh mangoes for mango flavour)?"""
+        if not self.check_photos:
+            return SKIPPED
+        v = self._verdict(SUBJECT_PROMPT.format(name=product.product_name, subject=subject), image, "photo")
+        if v.checked:
+            log.info("AI QA %s %s photo for %s: %s", "accepted" if v.ok else "REJECTED", subject,
+                     product.product_name, v.reason)
+        return v
+
     def check_ad(self, product: ProductData, image) -> Verdict:
         """Is the finished ad right (name, picture, nothing broken)?"""
         if not self.check_ads:
             return SKIPPED
-        prompt = AD_PROMPT.format(name=product.product_name, appearance=product.appearance or "not given")
+        subject_line = f", and may also show {product.photo_subject}" if product.photo_subject else ""
+        prompt = AD_PROMPT.format(own_brand=self._own_brand(), name=product.product_name, appearance=product.appearance or "not given",
+                                  subject_line=subject_line)
         v = self._verdict(prompt, image, "ad")
         if v.checked:
             log.info("AI QA %s the ad for %s: %s", "passed" if v.ok else "FAILED", product.product_name,

@@ -96,6 +96,17 @@ class GeneratorTab:
         self.style_hint = ctk.CTkLabel(left, text="", anchor="w", justify="left", text_color="gray60", wraplength=430)
         self.style_hint.grid(row=r, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 4)); r += 1
         self._style_changed()
+        ctk.CTkLabel(left, text="Promo video style", font=ctk.CTkFont(size=15, weight="bold")).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=10, pady=(12, 4)); r += 1
+        self.VIDEO_LABELS = {"slideshow": "Slideshow (free)", "ai": "AI video (paid)"}
+        vcfg = app.settings.get("video_ai", default={}) or {}
+        self.video_style_var = ctk.StringVar(value=self.VIDEO_LABELS.get(vcfg.get("style"), "Slideshow (free)"))
+        ctk.CTkSegmentedButton(left, values=list(self.VIDEO_LABELS.values()), variable=self.video_style_var).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=14, pady=3); r += 1
+        ctk.CTkLabel(left, text="Used when 'Generate Promo Video' is ticked. AI video animates the product picture "
+                                "and is charged per video; set it up in AI & Integrations > Video AI.",
+                     anchor="w", justify="left", text_color="gray60", wraplength=430).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 4)); r += 1
         ctk.CTkButton(left, text="Save these toggles as default", fg_color="gray30",
                       command=self.save_defaults).grid(row=r, column=0, columnspan=2, sticky="w", padx=14, pady=6)
         r += 1
@@ -180,24 +191,33 @@ class GeneratorTab:
         self.items = []
         self._refresh_list()
 
+    def video_style(self) -> str:
+        return "ai" if self.video_style_var.get() == self.VIDEO_LABELS["ai"] else "slideshow"
+
     def ad_style(self) -> str:
         return "ai" if self.style_var.get() == self.STYLE_LABELS["ai"] else "design"
 
     def _style_changed(self):
         ai = self.ad_style() == "ai"
-        self.my_photo_chk.configure(state="normal" if ai else "disabled")
+        # this box only matters for AI images: hide it in Design (free) instead of showing it greyed out
+        if ai:
+            self.my_photo_chk.grid()
+        else:
+            self.my_photo_chk.grid_remove()
         if ai:
             text = ("An AI image model makes a full advert photo (podium, props, lighting) and the app adds your "
                     "headline, selling points and order button. Costs money per image; set the model and key in "
                     "AI & Integrations > Product photo AI.")
         else:
-            text = ("Free: your product photo (or a printed bag with your label) on a lit podium in the product's "
-                    "own colour, with headline, 3 selling points and an order button.")
+            text = ("Free, no AI image cost. Real photos only: your own product photo (photos folder), a free "
+                    "stock photo, or for flavours / essences / oils a photo of the fruit or flower. With no photo, "
+                    "a clean colour-and-words design. Headline, 3 selling points and an order button.")
         self.style_hint.configure(text=text)
 
     def options(self) -> JobOptions:
         opts = JobOptions(**{k: bool(v.get()) for k, v in self.opt_vars.items()})
         opts.ad_style = self.ad_style()
+        opts.video_style = self.video_style()
         opts.ai_use_my_photo = bool(self.my_photo_var.get())
         return opts
 
@@ -205,6 +225,7 @@ class GeneratorTab:
         for k, v in self.opt_vars.items():
             self.app.settings.set("defaults", k, bool(v.get()))
         self.app.settings.set("product_photo", "ad_style", self.ad_style())
+        self.app.settings.set("video_ai", "style", self.video_style())
         self.app.settings.set("product_photo", "ai_use_my_photo", bool(self.my_photo_var.get()))
         self.app.settings.save()
         self.status_lbl.configure(text="Default toggles saved.")

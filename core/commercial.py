@@ -9,7 +9,7 @@ import math
 import random
 import re
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from typing import TYPE_CHECKING
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -914,11 +914,82 @@ def compose_commercial(c: "AdComposer", p: ProductData, cutout: Image.Image | No
     return canvas
 
 
+def _round_inset(canvas: Image.Image, img: Image.Image, cx: int, cy: int, r: int, ring: tuple) -> None:
+    """A round photo with a white ring and a soft shadow (e.g. fresh mangoes beside a flavour bottle)."""
+    from .media_studio import cover_crop
+    W, H = canvas.size
+    ring_w = max(4, r // 14)
+    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).ellipse((cx - r - ring_w, cy - r - ring_w + r // 10, cx + r + ring_w,
+                                    cy + r + ring_w + r // 10), fill=(0, 0, 0, 120))
+    canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(max(6, r // 6))))
+    d = ImageDraw.Draw(canvas)
+    d.ellipse((cx - r - ring_w, cy - r - ring_w, cx + r + ring_w, cy + r + ring_w), fill=ring + (255,))
+    pic = cover_crop(img.convert("RGB"), (2 * r, 2 * r)).convert("RGBA")
+    mask = Image.new("L", (2 * r * 3, 2 * r * 3), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, 2 * r * 3 - 1, 2 * r * 3 - 1), fill=255)
+    pic.putalpha(mask.resize((2 * r, 2 * r), Image.Resampling.LANCZOS))
+    canvas.alpha_composite(pic, (cx - r, cy - r))
+
+
+def _stand_in_front(canvas: Image.Image, prod: Image.Image, area: tuple, mood: tuple, x_frac: float = 0.5) -> None:
+    """The product (cut-out or printed mock-up) standing in front of a photo, with a glow and a ground shadow
+    so it reads as one picture."""
+    W, H = canvas.size
+    al, at, ar, ab = area
+    aw, ah = ar - al, ab - at
+    prod = _fit(prod, aw * 0.56, ah * 0.66)
+    px = int(al + aw * x_frac - prod.width / 2)
+    px = max(al + int(aw * 0.04), min(px, ar - prod.width - int(aw * 0.04)))
+    py = ab - prod.height - int(ah * 0.05)
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gr = int(max(prod.width, prod.height) * 0.6)
+    gcx, gcy = px + prod.width // 2, py + prod.height // 2
+    ImageDraw.Draw(glow).ellipse((gcx - gr, gcy - gr, gcx + gr, gcy + gr),
+                                 fill=mix(mood, (255, 255, 255), 0.8) + (120,))
+    canvas.alpha_composite(glow.filter(ImageFilter.GaussianBlur(max(20, gr // 3))))
+    _contact_shadow(canvas, px, py, prod, 150)
+    canvas.alpha_composite(prod, (px, py))
+
+
+def compose_text_only(c: "AdComposer", p: ProductData, size: tuple[int, int]) -> Image.Image:
+    """No real photo of the product or its source: a clean design of colour and words only (no drawn
+    package, which never looks like a real product)."""
+    W, H = size
+    fr = _frame(W, H)
+    m, footer_h, u = fr["m"], fr["footer_h"], fr["u"]
+    mood = mood_colour(p, None, c.secondary)
+    th = make_theme(c, mood, light=False, name_box=True)
+    canvas = commercial_background((W, H), mood, (0.5, 0.45))
+    # soft rings behind the words, placed per product so ads don't all look alike
+    seed = product_seed(p)
+    rings = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rings)
+    for i in range(3):
+        r = int(min(W, H) * (0.34 + 0.16 * i))
+        cx = int(W * (0.82 if seed & 1 else 0.18))
+        cy = int(H * (0.2 if seed & 2 else 0.8))
+        rd.ellipse((cx - r, cy - r, cx + r, cy + r), outline=lit_tone(mood) + (40 - i * 10,),
+                   width=max(3, int(26 * u) - i * 6))
+    canvas.alpha_composite(rings)
+    if p.is_single_chemical and appearance_rgb(p) and not is_liquid(p):
+        floating_particles(canvas, (0, int(H * 0.12), W, H - footer_h), powder_rgb(p), seed=seed)
+    _header(c, canvas, p, m, fr["head_h"], fr["head_y"], mood, th)
+    top = fr["head_y"] + fr["head_h"] + int(H * 0.04)
+    side = int(W * (0.12 if fr["landscape"] else 0.08))
+    place_copy(c, canvas, p, (side, top, W - side, H - footer_h - int(H * 0.04)), mood, th, centred=True)
+    _slim_footer(c, canvas, mood, footer_h)
+    return canvas
+
+
 def compose_photo(c: "AdComposer", p: ProductData, photo: Image.Image, size: tuple[int, int],
                   cutout: Image.Image | None = None, focus: tuple[float, float] = (0.5, 0.5),
-                  style: str | None = None) -> Image.Image:
+                  style: str | None = None, inset: Image.Image | None = None,
+                  front: Image.Image | None = None) -> Image.Image:
     """A whole photo (free stock photo or AI scene) beside a solid colour panel that holds the words,
-    so the text never covers the product. style = photo_split | photo_top (square ads), or None = per product."""
+    so the text never covers the product. style = photo_split | photo_top (square ads), or None = per product.
+    Several photos are merged into one picture: ``front`` (the product, cut out or as a printed mock-up) stands
+    in front of the photo, and ``inset`` (e.g. the fresh fruit for a flavour) is shown in a round frame."""
     from .media_studio import cover_crop, vertical_fade
     W, H = size
     fr = _frame(W, H)
@@ -935,15 +1006,25 @@ def compose_photo(c: "AdComposer", p: ProductData, photo: Image.Image, size: tup
         a_top = b["st_top"] - int(H * 0.03)
         a_bot = b["bot_top"] + int(H * 0.02)
         canvas.paste(cover_crop(photo, (W, a_bot - a_top), focus), (0, a_top))
+        if front is not None:
+            _stand_in_front(canvas, front, (0, a_top + int(H * 0.05), W, a_bot - int(H * 0.035)), mood)
         canvas.alpha_composite(side_panel((W, H), mood, "bottom", a_top + int(H * 0.005), int(H * 0.03)))
         canvas.alpha_composite(side_panel((W, H), mood, "top", H - a_bot + int(H * 0.005), int(H * 0.025)))
+        if inset is not None:
+            r = int(min(W * 0.17, (a_bot - a_top) * 0.2))
+            _round_inset(canvas, inset, W - fr["m"] - r, a_bot - r - int(H * 0.05), r, (255, 255, 255))
         _header(c, canvas, p, m, fr["head_h"], fr["head_y"], mood, th)
         _draw_portrait_words(c, canvas, p, mood, th, th, b)
     elif style == "photo_top":
         ph = int(H * 0.5)
         canvas.paste(cover_crop(photo, (W, ph + int(H * 0.04)), focus), (0, 0))
         canvas.alpha_composite(vertical_fade((W, H), (0, 0, 0), 150, 0, 0.0, 0.17))
+        if front is not None:
+            _stand_in_front(canvas, front, (int(W * 0.4), int(H * 0.1), W, ph - int(H * 0.025)), mood, 0.55)
         canvas.alpha_composite(side_panel((W, H), mood, "top", H - ph, int(H * 0.035)))
+        if inset is not None:
+            r = int(H * 0.115)
+            _round_inset(canvas, inset, W - m - r, ph - r - int(H * 0.03), r, (255, 255, 255))
         _header(c, canvas, p, m, fr["head_h"], fr["head_y"], mood, make_theme(c, mood), chip_right=True)
         top = ph + int(H * 0.05)
         bottom = H - footer_h - int(H * 0.025)
@@ -952,11 +1033,164 @@ def compose_photo(c: "AdComposer", p: ProductData, photo: Image.Image, size: tup
     else:
         pw = int(W * (0.47 if not landscape else 0.46))
         canvas.paste(cover_crop(photo, (W - pw + int(W * 0.02), H - footer_h), focus), (pw - int(W * 0.02), 0))
+        if front is not None:
+            _stand_in_front(canvas, front, (pw + int(W * 0.04), int(H * 0.12), W, H - footer_h), mood, 0.55)
         canvas.alpha_composite(side_panel((W, H), mood, "right", pw, int(W * 0.035)))
+        if inset is not None:
+            r = int(min(W - pw, H) * 0.19)
+            _round_inset(canvas, inset, W - m - r, H - footer_h - r - int(H * 0.04), r, (255, 255, 255))
         _header(c, canvas, p, m, fr["head_h"], fr["head_y"], mood, th, chip_right=False)
         place_copy(c, canvas, p, (m, int(H * (0.17 if landscape else 0.15)), pw - m // 3,
                                   H - footer_h - int(H * 0.03)), mood, th)
     _slim_footer(c, canvas, mood, footer_h)
+    return canvas
+
+
+def _light(size: tuple[int, int], centre: tuple[float, float], radius: float, colour: tuple,
+           alpha_in: int, alpha_out: int) -> Image.Image:
+    """A round light (or vignette) overlay: alpha_in at the centre fading to alpha_out at radius and beyond."""
+    W, H = size
+    r = max(2, int(radius))
+    grad = Image.radial_gradient("L").resize((2 * r, 2 * r), Image.Resampling.BILINEAR)
+    full = Image.new("L", size, 255)
+    full.paste(grad, (int(centre[0] - r), int(centre[1] - r)))
+    alpha = full.point(lambda v: int(alpha_in + (alpha_out - alpha_in) * v / 255))
+    out = Image.new("RGBA", size, tuple(colour[:3]) + (0,))
+    out.putalpha(alpha)
+    return out
+
+
+def _depth_of_field(photo: Image.Image, blur: int, sharp_from: float) -> Image.Image:
+    """Like a camera focused on the front: the top of the photo is soft, the bottom stays sharp."""
+    W, H = photo.size
+    soft = photo.filter(ImageFilter.GaussianBlur(blur))
+    mask = Image.new("L", (1, H))
+    for y in range(H):
+        t = (y / H - sharp_from + 0.18) / 0.18
+        mask.putpixel((0, y), int(255 * max(0.0, min(1.0, t))))
+    return Image.composite(photo, soft, mask.resize((W, H)))
+
+
+def _callout(c: "AdComposer", canvas: Image.Image, text: str, x: int, y: int, to: tuple[int, int], u: float) -> None:
+    """A small hand-written style label with a curved arrow ("Fresh lemongrass" -> the stalks)."""
+    from .media_studio import text_size
+    d = ImageDraw.Draw(canvas)
+    font = c.fonts.get(int(30 * u), bold=False)
+    tw, th = text_size(d, text, font)
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).text((x + 2, y + 2), text, font=font, fill=(0, 0, 0, 160))
+    canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(3)))
+    d.text((x, y), text, font=font, fill=(255, 255, 255))
+    sx, sy = x + tw * 0.55, y + th + int(14 * u)
+    ex, ey = to
+    pts = []
+    for i in range(21):  # quadratic curve bending right
+        t = i / 20
+        cx_, cy_ = sx + (ex - sx) * 0.9, sy
+        pts.append(((1 - t) ** 2 * sx + 2 * (1 - t) * t * cx_ + t * t * ex,
+                    (1 - t) ** 2 * sy + 2 * (1 - t) * t * cy_ + t * t * ey))
+    col = tuple(c.accent[:3])
+    d.line(pts, fill=col, width=max(3, int(4 * u)), joint="curve")
+    ang = math.atan2(ey - pts[-3][1], ex - pts[-3][0])
+    hl = 18 * u
+    for da in (2.6, -2.6):
+        d.line((ex, ey, ex + hl * math.cos(ang + da), ey + hl * math.sin(ang + da)), fill=col,
+               width=max(3, int(4 * u)))
+
+
+def compose_scene(c: "AdComposer", p: ProductData, scene: Image.Image, size: tuple[int, int],
+                  front: Image.Image | None = None, subject_label: str = "", sharp: bool = False) -> Image.Image:
+    """A full-picture product scene, like a photo shoot: the source photo (lemongrass, mangoes) fills the
+    whole ad with a soft background and sharp front, the product (your own photo, cut out) stands in the
+    middle with a shadow, and only a few words sit on a dark fade at the bottom. No colour panel, no list."""
+    from .media_studio import cover_crop, fit_text, text_size, vertical_fade
+    W, H = size
+    fr = _frame(W, H)
+    m, u = fr["m"], fr["u"]
+    mood = mood_colour(p, front, c.secondary)
+    # wide banner + a full product photo (AI scene): the whole picture on the right, the words on the left
+    split = fr["landscape"] and front is None
+    if split:
+        pw = min(int(H * scene.width / scene.height), int(W * 0.56))
+        back = cover_crop(scene.convert("RGB"), (W, H)).filter(ImageFilter.GaussianBlur(max(12, W // 60)))
+        back = Image.blend(back, Image.new("RGB", (W, H), (0, 0, 0)), 0.55)
+        pic = cover_crop(scene.convert("RGB"), (pw, H), (0.5, 0.5)).convert("RGBA")
+        fade = Image.new("L", (pw, 1))
+        for x in range(pw):
+            fade.putpixel((x, 0), int(255 * min(1.0, x / (pw * 0.18))))
+        pic.putalpha(fade.resize((pw, H)))
+        back = back.convert("RGBA")
+        back.alpha_composite(pic, (W - pw, 0))
+        photo = back.convert("RGB")
+        tx0, tx1 = m, W - pw + int(pw * 0.05)
+    else:
+        photo = cover_crop(scene.convert("RGB"), (W, H), (0.5, 0.55))
+        tx0, tx1 = 0, W
+    tw_ = tx1 - tx0
+    if not sharp and not split:   # an AI photo already has its own depth of field
+        photo = _depth_of_field(photo, max(6, W // 110), 0.62 if front is not None else 0.0)
+    canvas = photo.convert("RGBA")
+    # light: a warm glow where the product stands, darker edges (vignette)
+    canvas.alpha_composite(_light((W, H), (W * 0.5, H * 0.48), max(W, H) * 0.55, (255, 250, 235), 70, 0))
+    canvas.alpha_composite(_light((W, H), (W * 0.5, H * 0.5), max(W, H) * 0.75, (0, 0, 0), 0, 130))
+    canvas.alpha_composite(vertical_fade((W, H), (0, 0, 0), 150, 0, 0.0, 0.2))
+    text_top = int(H * (0.36 if split else 0.72 if not fr["landscape"] else 0.66))
+    if not split:
+        canvas.alpha_composite(vertical_fade((W, H), (0, 0, 0), 0, 225, (text_top - H * 0.14) / H, 1.0))
+    if front is not None:
+        room_top = fr["head_y"] + fr["head_h"] + int(H * 0.03)
+        bottom = text_top - int(H * 0.025)
+        prod = _fit(front, W * (0.4 if not fr["landscape"] else 0.28), (bottom - room_top) * 0.95)
+        px = (W - prod.width) // 2
+        py = bottom - prod.height
+        rim = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        r = int(max(prod.width, prod.height) * 0.62)
+        ImageDraw.Draw(rim).ellipse((W // 2 - r, py + prod.height // 2 - r, W // 2 + r, py + prod.height // 2 + r),
+                                    fill=(255, 248, 225, 90))
+        canvas.alpha_composite(rim.filter(ImageFilter.GaussianBlur(max(20, r // 3))))
+        _contact_shadow(canvas, px, py, prod, 170)
+        canvas.alpha_composite(prod, (px, py))
+        if subject_label:
+            _callout(c, canvas, subject_label, m, int(H * 0.27), (max(m + 40, px - int(W * 0.06)), int(H * 0.47)), u)
+    # brand at the top, grade chip on the right
+    th = make_theme(c, mood)
+    _header(c, canvas, p, m, fr["head_h"], fr["head_y"], mood, dc_replace(th, fg=(255, 255, 255)))
+    d = ImageDraw.Draw(canvas)
+    # words: product name (accent on the first word), one headline, one order line
+    name = p.product_name
+    nf, nlines, nlh = fit_text(d, name, c.fonts, tw_ - (0 if split else 2 * m), int(H * 0.11), max_size=int(78 * u),
+                               min_size=int(34 * u), max_lines=1)
+    y = text_top
+    if nlines:
+        first, _, rest = nlines[0].partition(" ")
+        tw, _ = text_size(d, nlines[0], nf)
+        x = tx0 + (tw_ - tw) // 2
+        bb = d.textbbox((0, 0), nlines[0], font=nf)
+        d.text((x - bb[0], y - bb[1]), first, font=nf, fill=tuple(c.accent[:3]))
+        if rest:
+            fw = d.textlength(first + " ", font=nf)
+            d.text((x - bb[0] + fw, y - bb[1]), rest, font=nf, fill=(255, 255, 255))
+        y += nlh + int(H * 0.018)
+    headline = (p.ad_headline or default_headline(p)).strip()
+    hf, hlines, hlh = fit_text(d, headline, c.fonts, int(tw_ * 0.86), int(H * 0.09), max_size=int(38 * u),
+                               min_size=int(22 * u), max_lines=2, bold=False)
+    for line in hlines:
+        tw, _ = text_size(d, line, hf)
+        bb = d.textbbox((0, 0), line, font=hf)
+        d.text((tx0 + (tw_ - tw) // 2 - bb[0], y - bb[1]), line, font=hf, fill=(236, 240, 236))
+        y += hlh
+    y += int(H * 0.025)
+    cta, number = _cta_text(c)
+    line = f"{cta}  •  {number}" if number else cta
+    lf = c.fonts.get(int(28 * u))
+    tw, th_ = text_size(d, line, lf)
+    pad_x, pad_y = int(26 * u), int(12 * u)
+    bx = tx0 + (tw_ - tw) // 2 - pad_x
+    by = min(y, H - th_ - 2 * pad_y - int(H * 0.035))
+    d.rounded_rectangle((bx, by, bx + tw + 2 * pad_x, by + th_ + 2 * pad_y), radius=(th_ + 2 * pad_y) // 2,
+                        fill=tuple(c.accent[:3]) + (255,))
+    bb = d.textbbox((0, 0), line, font=lf)
+    d.text((bx + pad_x - bb[0], by + pad_y - bb[1]), line, font=lf, fill=(20, 22, 26))
     return canvas
 
 
@@ -972,6 +1206,6 @@ def default_text_theme(c: "AdComposer", mood: tuple) -> Theme:
     return make_theme(c, mood)
 
 
-__all__ = ["compose_commercial", "compose_photo", "compose_ai_scene", "mood_colour", "appearance_rgb",
+__all__ = ["compose_commercial", "compose_photo", "compose_text_only", "compose_scene", "compose_ai_scene", "mood_colour", "appearance_rgb",
            "default_headline", "default_benefits", "dominant_colour", "parse_hex", "powder_rgb", "is_liquid",
            "pick_style", "DESIGN_STYLES", "STYLE_LABELS", "category_colour", "product_seed"]

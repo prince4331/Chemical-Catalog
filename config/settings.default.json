@@ -57,6 +57,7 @@
       "ai",
       "web"
     ],
+    "show_subject": true,
     "ai_generate": false,
     "ai_base_url": "https://api.openai.com/v1",
     "ai_api_key": "",
@@ -84,12 +85,13 @@
     "timeout_seconds": 15
   },
   "vision_qa": {
-    "enabled": false,
+    "enabled": true,
     "check_photos": true,
     "check_ads": true,
     "base_url": "",
     "api_key": "",
     "model": "",
+    "ask_me": "ai",
     "max_photo_checks": 6,
     "timeout_seconds": 60
   },
@@ -117,6 +119,16 @@
     "query_suffix": "product",
     "remove_background": true,
     "download_timeout_seconds": 15
+  },
+  "video_ai": {
+    "style": "slideshow",
+    "ai_base_url": "",
+    "ai_api_key": "",
+    "ai_model": "",
+    "duration": 5,
+    "resolution": "720p",
+    "prompt": "",
+    "timeout_seconds": 600
   },
   "video": {
     "duration_seconds": 12,

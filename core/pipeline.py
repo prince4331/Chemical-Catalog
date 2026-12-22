@@ -19,10 +19,25 @@ from .models import JobOptions, JobResult, ProductInput
 from .publishers import FacebookPublisher, PublishLedger, WebsitePublisher
 from .spec_card import SpecCardMaker, apply_text_specs, description_html, product_page_html
 from .utils import CancelledError, TempWorkspace, cleanup_stale_temp, get_logger, slugify
+from .video_ai import AIVideoMaker, video_settings
 from .video_maker import VideoMaker
 from .vision_qa import VisionQA
 
 log = get_logger("pipeline")
+
+SMALL_WORDS = {"of", "and", "for", "in", "with", "the", "a", "an", "or", "to", "on", "by"}
+
+
+def title_case(name: str) -> str:
+    """"Mint flavour" -> "Mint Flavour". Only all-lowercase words change, so "pH", "USP", "E211" and
+    "Di-sodium" stay as written."""
+    words = (name or "").split(" ")
+    out = []
+    for i, w in enumerate(words):
+        if w.islower() and w.isalpha() and (i == 0 or w not in SMALL_WORDS) and len(w) > 1:
+            w = w[0].upper() + w[1:]
+        out.append(w)
+    return " ".join(out)
 
 
 class Pipeline:
@@ -37,7 +52,8 @@ class Pipeline:
         self.cfg = eff
         self.brand = eff["brand"]
         self.llm = llm or LLMClient(LLMConfig.from_settings(eff["ai"]))
-        self.qa = qa or VisionQA(eff.get("vision_qa", {}), eff.get("ai", {}))
+        self.qa = qa or VisionQA(dict(eff.get("vision_qa", {}), brand_name=self.brand.get("company_name", "")),
+                                 eff.get("ai", {}))
         self.media = media or MediaStudio(self.brand, eff["image_search"], photo_cfg=eff.get("product_photo", {}),
                                           stock_cfg=eff.get("stock_photos", {}), qa=self.qa)
         if media is not None and qa is not None:
@@ -45,6 +61,8 @@ class Pipeline:
         self.chem = chem or ChemLookup(eff.get("chem_data", {}))
         self.spec = SpecCardMaker(self.brand, eff.get("spec_card", {}), self.chem)
         self.video = video or VideoMaker(self.brand, eff["video"])
+        self.ai_video = AIVideoMaker(video_settings(eff.get("video_ai", {}), eff.get("product_photo", {})),
+                                     self.video)
         self.website = website or WebsitePublisher(eff["website"])
         self.facebook = facebook or FacebookPublisher(eff["facebook"])
         self.out_root = settings.output_dir()
@@ -53,6 +71,43 @@ class Pipeline:
         self.ledger = PublishLedger(self.out_root / "publish_ledger.json")
         self.attempts = int(eff["app"].get("max_retries", 3))
         self.backoff = float(eff["app"].get("retry_backoff_seconds", 2.0))
+
+    # set by the BatchRunner when a window can ask the user: ask(request) -> True = keep the picture
+    ask: Callable[[dict], bool] | None = None
+
+    def ask_mode(self) -> str:
+        """off: the AI QA decides alone; ai: ask before an AI picture or the finished ad is refused;
+        all: also before a found photo (stock / source photo) is refused."""
+        return str(self.cfg.get("vision_qa", {}).get("ask_me", "ai") or "off")
+
+    def user_keeps(self, job: JobResult, what: str, image, reason: str) -> bool:
+        """The AI QA wants to refuse ``image``: ask the user first. True = the user keeps it."""
+        if self.ask is None or self.ask_mode() == "off":
+            return False
+        keep = bool(self.ask({"product": job.name, "what": what, "image": image, "reason": reason}))
+        log.info("%s: you %s the %s (the AI QA said: %s).", job.name, "KEPT" if keep else "rejected", what,
+                 reason or "no reason")
+        return keep
+
+    def _ai_video(self, job: JobResult, photo, out_dir: Path, work: Path, stop: threading.Event) -> str:
+        """The paid video AI animates a clean product picture; "" (with the reason noted) = use the free video.
+        A picture found by web search is never used (other companies' labels)."""
+        own = photo.source if photo.kind in ("input", "folder", "stock") else ""
+        picture = next((p for p in (str(out_dir / "ai_scene.png") if job.ai_scene_ok else "", own,
+                                    photo.subject_source) if p and Path(p).is_file()), "")
+        if not picture:
+            job.errors.append("AI video needs a product picture (use the AI image style or add your own photo); "
+                              "made the free video instead")
+            return ""
+        try:
+            return str(self.ai_video.make_video(job.product, Path(picture), out_dir / "promo.mp4", work,
+                                                stop_event=stop))
+        except CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("AI video failed for %s: %s", job.name, exc)
+            job.errors.append(f"AI video failed ({exc}); made the free video instead")
+            return ""
 
     def run(self, job: JobResult, opts: JobOptions, stop: threading.Event,
             notify: Callable[[JobResult], None] = lambda j: None) -> JobResult:
@@ -71,6 +126,10 @@ class Pipeline:
             step("AI data")
             job.product = self.llm.generate_product(job.input, self.brand, attempts=self.attempts,
                                                     backoff=self.backoff, stop_event=stop)
+            job.product.product_name = title_case(job.product.product_name)
+            if job.product.product_name.lower().split() != job.input.name.lower().split():
+                log.info("Product name: '%s' -> '%s' (spelling / naming corrected by the AI)", job.input.name,
+                         job.product.product_name)
             # 1b. Verified chemical data (PubChem) --------------------------------
             if job.product.is_single_chemical and self.chem.enabled:
                 step("Chemical data")
@@ -102,7 +161,9 @@ class Pipeline:
                     photo = self.media.get_product_photo(job.product, tmp.path,
                                                          local_image=job.input.extra.get("image", ""),
                                                          input_name=job.input.name, stop_event=stop,
-                                                         skip_ai=use_ai_ad)
+                                                         # Design (free) never pays for AI images, and the
+                                                         # AI mode pays only for its one ad scene
+                                                         skip_ai=True)
                     if photo.source:
                         kept = out_dir / ("source" + Path(photo.source).suffix.lower())
                         kept.write_bytes(Path(photo.source).read_bytes())
@@ -112,6 +173,11 @@ class Pipeline:
                     if photo.credit:
                         (out_dir / "photo_credit.json").write_text(json.dumps(photo.credit, indent=2,
                                                                               ensure_ascii=False), encoding="utf-8")
+                    if photo.subject is not None:
+                        photo.subject.save(out_dir / "source_photo.jpg", "JPEG", quality=90)
+                        if photo.subject_credit:
+                            (out_dir / "source_photo_credit.json").write_text(
+                                json.dumps(photo.subject_credit, indent=2, ensure_ascii=False), encoding="utf-8")
                 except CancelledError:
                     raise
                 except Exception as exc:
@@ -129,37 +195,59 @@ class Pipeline:
                     scene = self.media.ai_scene(job.product, tmp.path, photo.source, photo.kind, use_mine)
                     if scene is not None:
                         scene.save(out_dir / "ai_scene.png")
-                        v = self.media.qa.check_photo(job.product, scene)
-                        if not v.ok:
+                        v = self.media.qa.check_scene(job.product, scene)
+                        if not v.ok and self.user_keeps(job, "AI ad photo", out_dir / "ai_scene.png", v.reason):
+                            qa_report["ai_scene"] = dict(v.to_dict(), kept_by_you=True)
+                        elif not v.ok:
                             qa_report["ai_scene"] = v.to_dict()
                             job.errors.append(f"AI QA refused the AI ad image ({v.reason}); used the built-in design")
                             scene = None
                     else:
                         job.errors.append("AI ad image could not be made; used the built-in design")
+                job.ai_scene_ok = scene is not None
                 step("Ad image")
                 job.ad_image = str(self.media.make_ad(job.product, photo.cutout, out_dir / "ad.png",
-                                                      photo=photo.photo, ai_scene=scene, photo_kind=photo.kind))
+                                                      photo=photo.photo, ai_scene=scene, photo_kind=photo.kind,
+                                                      subject=photo.subject))
                 if self.media.qa.check_ads:
                     step("AI quality check")
                     v = self.media.qa.check_ad(job.product, job.ad_image)
                     qa_report["ad"] = v.to_dict()
                     own = photo.kind in ("input", "folder")
-                    if not v.ok and (scene is not None or (photo.source and not own)):
-                        # the picture is the likely problem: remake the ad with the printed-bag mock-up
+                    found_photo = scene is not None or bool(photo.source and not own)
+                    if not v.ok and self.user_keeps(job, "finished ad", job.ad_image,
+                                                    v.reason or "; ".join(v.problems)):
+                        qa_report["ad"]["kept_by_you"] = True
+                        v = replace(v, ok=True)
+                    if not v.ok and (found_photo or photo.subject is not None):
+                        # the picture is the likely problem: remake the ad with the printed-bag mock-up.
+                        # The source photo (mangoes) stays unless it was the only photo in the ad.
+                        keep_subject = photo.subject if found_photo else None
                         log.info("AI QA failed the ad for %s; remaking it without the found photo.", job.name)
-                        job.ad_image = str(self.media.make_ad(job.product, None, out_dir / "ad.png"))
+                        job.ai_scene_ok = False
+                        job.ad_image = str(self.media.make_ad(
+                            job.product, photo.cutout if own else None, out_dir / "ad.png",
+                            photo=photo.photo if own else None, photo_kind=photo.kind if own else "",
+                            subject=keep_subject))
                         v = self.media.qa.check_ad(job.product, job.ad_image)
                         qa_report["ad_remade"] = v.to_dict()
-                        if v.ok:  # don't use the refused photo in the video, spec card or page either
+                        if v.ok and own:      # only the source photo was dropped
+                            photo.subject, photo.subject_source, photo.subject_credit = None, "", None
+                        elif v.ok:  # don't use the refused photo in the video, spec card or page either
                             for f in [job.source_image, str(out_dir / "cutout.png"),
                                       str(out_dir / "photo_credit.json")]:
                                 if f and Path(f).is_file():
                                     Path(f).unlink()
                             job.source_image = ""
-                            photo = ProductPhoto(qa_rejected=photo.qa_rejected)
+                            photo = ProductPhoto(qa_rejected=photo.qa_rejected, subject=keep_subject,
+                                                 subject_source=photo.subject_source if keep_subject else "",
+                                                 subject_credit=photo.subject_credit if keep_subject else None)
                     if not v.ok:
                         why = v.reason or "; ".join(v.problems) or "no reason given"
-                        job.errors.append(f"AI QA: the ad needs a look ({why})")
+                        if self.user_keeps(job, "remade ad", job.ad_image, why):
+                            qa_report.setdefault("ad_remade", {})["kept_by_you"] = True
+                        else:
+                            job.errors.append(f"AI QA: the ad needs a look ({why})")
                 notify(job)
             if qa_report:
                 (out_dir / "qa_report.json").write_text(json.dumps(qa_report, indent=2, ensure_ascii=False),
@@ -202,9 +290,12 @@ class Pipeline:
             if opts.generate_video:
                 step("Video")
                 try:
-                    job.video = str(self.video.make_video(job.product, Path(job.ad_image) if job.ad_image else None,
-                                                          photo.cutout, out_dir / "promo.mp4", tmp.path / "video",
-                                                          stop_event=stop, structure=structure))
+                    if (opts.video_style or self.cfg.get("video_ai", {}).get("style")) == "ai":
+                        job.video = self._ai_video(job, photo, out_dir, tmp.path / "video", stop)
+                    if not job.video:
+                        job.video = str(self.video.make_video(
+                            job.product, Path(job.ad_image) if job.ad_image else None, photo.cutout,
+                            out_dir / "promo.mp4", tmp.path / "video", stop_event=stop, structure=structure))
                 except CancelledError:
                     raise
                 except Exception as exc:
@@ -258,6 +349,8 @@ class Pipeline:
                     log.error("Excel export failed for %s: %s", job.name, exc)
 
             job.status = "partial" if job.errors else "done"
+            for err in job.errors:   # say why it is "partial", in the log the user sees
+                log.warning("%s: %s", job.name, err)
         except CancelledError:
             job.status = "cancelled"
         except Exception as exc:
@@ -283,6 +376,22 @@ class BatchRunner:
         self.stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self.jobs: list[JobResult] = []
+        self.follow_ai = False      # the user ticked "don't ask again in this batch"
+
+    def ask_user(self, request: dict) -> bool:
+        """Shows the picture and the AI's reason in the window (event "confirm") and waits for the user.
+        True = keep the picture. Stop still works while waiting."""
+        if self.follow_ai:
+            return False
+        done = threading.Event()
+        request = dict(request, keep=False, follow_ai=False, done=done)
+        self.events.put(("confirm", request))
+        while not done.wait(0.3):
+            if self.stop_event.is_set():
+                raise CancelledError("stopped by user")
+        if request.get("follow_ai"):
+            self.follow_ai = True
+        return bool(request.get("keep"))
 
     @property
     def running(self) -> bool:
@@ -314,6 +423,9 @@ class BatchRunner:
             if removed:
                 log.info("Removed %d leftover temp folders.", removed)
             pipeline = self.pipeline_factory(self.settings)
+            pipeline.ask = self.ask_user
+            if pipeline.ask_mode() == "all":
+                pipeline.media.ask = lambda req: self.ask_user(req)
         except Exception as exc:
             log.error("Could not start the batch: %s", exc)
             for j in jobs:
